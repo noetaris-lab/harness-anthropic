@@ -53,6 +53,8 @@ generation parameters `temperature`, `maxTokens` (default `4096`), `topP`, and
 - **`bindObserver(observer)`** — attaches an `Observer`. Each `invoke` emits an `"llm.request"` event (`{ modelId, providerName: 'anthropic' }`) before the call and an `"llm.response"` event (`{ tokens: { input, output }, modelId, stopReason, providerName, contextWindowSize? }`) after it.
 - **`setStepContext(ctx)`** — sets the `StepContext` attached to emitted events; called by the harness before each step.
 
+> **Known limitation (fork/join branches):** `setStepContext` stores the given `StepContext` in an instance field and `invoke()` reads it back when emitting `onEvent`. This is safe when one step runs at a time, but not when a single `Claude` instance is shared across concurrent fork branches (the normal setup — one instance provided once via `h.provide('llm', ...)`): concurrent branches can race on that stored field, and telemetry may be attributed to the wrong branch/step. Not fixed in this release — a correct fix means passing `StepContext` through the call instead of storing it, which is a larger, separate change. If you use `@noetaris/harness`'s fork/join feature with this adapter, treat per-step LLM telemetry as unreliable for concurrently-running branches.
+
 ### `MockClaude`
 
 A deterministic test double for use in tests and demos without a real API key.
