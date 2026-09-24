@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { Message } from '@noetaris/harness-types'
 import { Claude } from './claude.js'
 
 // minimal end-turn response used across multiple test cases
@@ -361,9 +362,61 @@ describe('Claude', () => {
       const sentMessages = mockCreate.mock.calls[0]?.[0].messages
       expect(sentMessages[sentMessages.length - 1]).toEqual({
         role: 'user',
+        // the API requires tool_result blocks before any text in a user turn
         content: [
-          { type: 'text', text: 'here is context' },
           { type: 'tool_result', tool_use_id: 'tc_c', content: 'tool-result' },
+          { type: 'text', text: 'here is context' },
+        ],
+      })
+    })
+
+    it('places tool_result before text and image blocks when merging into a user message with image content', async () => {
+      // arrange
+      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
+      const messages: Message[] = [
+        { role: 'user', content: 'start' },
+        { role: 'assistant', toolCalls: [{ id: 'tc_e', name: 'fn', input: {} }] },
+        { role: 'user', content: [{ type: 'text', text: 'look at this' }, { type: 'image', data: 'AAAA', mediaType: 'image/png' }] },
+        { role: 'tool', toolCallId: 'tc_e', content: 'result-E' },
+      ]
+
+      // act
+      await claude.invoke(messages)
+
+      // assert
+      const sentMessages = mockCreate.mock.calls[0]?.[0].messages
+      expect(sentMessages[sentMessages.length - 1]).toEqual({
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'tc_e', content: 'result-E' },
+          { type: 'text', text: 'look at this' },
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+        ],
+      })
+    })
+
+    it('keeps tool_result order and places all of them before text when several tool messages merge into one user message', async () => {
+      // arrange
+      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
+      const messages: Message[] = [
+        { role: 'user', content: 'start' },
+        { role: 'assistant', toolCalls: [{ id: 'tc_a', name: 'fn', input: {} }, { id: 'tc_b', name: 'fn', input: {} }] },
+        { role: 'user', content: 'ctx' },
+        { role: 'tool', toolCallId: 'tc_a', content: 'result-A' },
+        { role: 'tool', toolCallId: 'tc_b', content: 'result-B' },
+      ]
+
+      // act
+      await claude.invoke(messages)
+
+      // assert
+      const sentMessages = mockCreate.mock.calls[0]?.[0].messages
+      expect(sentMessages[sentMessages.length - 1]).toEqual({
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'tc_a', content: 'result-A' },
+          { type: 'tool_result', tool_use_id: 'tc_b', content: 'result-B' },
+          { type: 'text', text: 'ctx' },
         ],
       })
     })
@@ -812,6 +865,162 @@ describe('Claude', () => {
         'llm.response',
         expect.any(Object)
       )
+    })
+
+  })
+
+  describe('Group 9: Image Input', () => {
+
+    const SUPPORTED = 'image/jpeg, image/png, image/gif, image/webp'
+    const unsupportedMessage = (mediaType: string) =>
+      `Unsupported image media type "${mediaType}" for Anthropic. Supported: ${SUPPORTED}.`
+
+    it('maps [text, image] to a text block and a base64 image source block', async () => {
+      // arrange
+      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
+
+      // act
+      await claude.invoke([
+        { role: 'user', content: [{ type: 'text', text: 'Check my work' }, { type: 'image', data: 'iVBORw0KGgo=', mediaType: 'image/png' }] },
+      ])
+
+      // assert
+      expect(mockCreate.mock.calls[0]?.[0].messages).toEqual([
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Check my work' },
+            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } },
+          ],
+        },
+      ])
+    })
+
+    it('keeps block order and maps every image when the array has several images', async () => {
+      // arrange
+      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
+
+      // act
+      await claude.invoke([
+        {
+          role: 'user',
+          content: [
+            { type: 'image', data: 'IMG1', mediaType: 'image/jpeg' },
+            { type: 'text', text: 'compare' },
+            { type: 'image', data: 'IMG2', mediaType: 'image/webp' },
+          ],
+        },
+      ])
+
+      // assert
+      expect(mockCreate.mock.calls[0]?.[0].messages[0].content).toEqual([
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'IMG1' } },
+        { type: 'text', text: 'compare' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/webp', data: 'IMG2' } },
+      ])
+    })
+
+    it.each(['image/jpeg', 'image/gif', 'image/webp'])('accepts %s and sends it as media_type', async (mediaType) => {
+      // arrange
+      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
+
+      // act
+      await claude.invoke([{ role: 'user', content: [{ type: 'image', data: 'AAAA', mediaType }] }])
+
+      // assert
+      expect(mockCreate.mock.calls[0]?.[0].messages[0].content).toEqual([
+        { type: 'image', source: { type: 'base64', media_type: mediaType, data: 'AAAA' } },
+      ])
+    })
+
+    it.each(['image/bmp', 'image/PNG', ''])('rejects unsupported media type "%s" with a clear error and does not call the SDK', async (mediaType) => {
+      // arrange
+      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
+
+      // act
+      const result = claude.invoke([{ role: 'user', content: [{ type: 'image', data: 'AAAA', mediaType }] }])
+
+      // assert
+      await expect(result).rejects.toThrow(unsupportedMessage(mediaType))
+      expect(mockCreate).not.toHaveBeenCalled()
+    })
+
+    it('emits no observer event when an image media type is rejected', async () => {
+      // arrange
+      const mockObserver = { onEvent: vi.fn() }
+      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
+      claude.bindObserver(mockObserver)
+
+      // act
+      const result = claude.invoke([{ role: 'user', content: [{ type: 'image', data: 'AAAA', mediaType: 'image/bmp' }] }])
+
+      // assert
+      await expect(result).rejects.toThrow(unsupportedMessage('image/bmp'))
+      expect(mockObserver.onEvent).not.toHaveBeenCalled()
+    })
+
+    it('rejects an unsupported image in an earlier message even when the last message is valid', async () => {
+      // arrange
+      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
+      const messages: Message[] = [
+        { role: 'user', content: [{ type: 'image', data: 'AAAA', mediaType: 'image/bmp' }] },
+        { role: 'assistant', content: 'I see it' },
+        { role: 'user', content: [{ type: 'text', text: 'and now?' }, { type: 'image', data: 'BBBB', mediaType: 'image/png' }] },
+      ]
+
+      // act
+      const result = claude.invoke(messages)
+
+      // assert
+      await expect(result).rejects.toThrow(unsupportedMessage('image/bmp'))
+      expect(mockCreate).not.toHaveBeenCalled()
+    })
+
+    it('does not mutate the caller\'s messages when a tool message merges into a user message with image content', async () => {
+      // arrange
+      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
+      const messages: Message[] = [
+        { role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image', data: 'AAAA', mediaType: 'image/png' }] },
+        { role: 'tool', toolCallId: 'tc_m', content: 'result-M' },
+      ]
+      const snapshot = structuredClone(messages)
+
+      // act
+      await claude.invoke(messages)
+
+      // assert
+      expect(messages).toEqual(snapshot)
+    })
+
+    it('sends data verbatim without validating or rewriting it', async () => {
+      // arrange
+      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
+      const prefixed = 'data:image/png;base64,AAA'
+
+      // act
+      await claude.invoke([{ role: 'user', content: [{ type: 'image', data: prefixed, mediaType: 'image/png' }] }])
+
+      // assert
+      expect(mockCreate.mock.calls[0]?.[0].messages[0].content).toEqual([
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: prefixed } },
+      ])
+    })
+
+    it('passes an empty block array and an empty text block through unchanged', async () => {
+      // arrange
+      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
+
+      // act
+      await claude.invoke([
+        { role: 'user', content: [] },
+        { role: 'user', content: [{ type: 'text', text: '' }] },
+      ])
+
+      // assert
+      expect(mockCreate.mock.calls[0]?.[0].messages).toEqual([
+        { role: 'user', content: [] },
+        { role: 'user', content: [{ type: 'text', text: '' }] },
+      ])
     })
 
   })

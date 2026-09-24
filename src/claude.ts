@@ -1,4 +1,4 @@
-import type { LLM, Message, Tool, ToolCall, LLMResponse, LLMUsageEvent, LLMRequestEvent } from '@noetaris/harness-types'
+import type { LLM, Message, ContentBlock, Tool, ToolCall, LLMResponse, LLMUsageEvent, LLMRequestEvent } from '@noetaris/harness-types'
 import type { ObserverAware, Observer, StepContext } from '@noetaris/harness'
 import Anthropic from '@anthropic-ai/sdk'
 import type { Tool as AnthropicSDKTool } from '@anthropic-ai/sdk/resources/messages/messages.js'
@@ -31,8 +31,13 @@ export interface ClaudeOptions {
   }
 }
 
+const SUPPORTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'] as const
+
+type SupportedImageType = typeof SUPPORTED_IMAGE_TYPES[number]
+
 type AnthropicContentBlock =
   | { type: 'text'; text: string }
+  | { type: 'image'; source: { type: 'base64'; media_type: SupportedImageType; data: string } }
   | { type: 'tool_use'; id: string; name: string; input: unknown }
   | { type: 'tool_result'; tool_use_id: string; content: string }
 
@@ -44,12 +49,43 @@ type AnthropicMessage = {
 // Use SDK's Tool type for the translated tools array passed to client.messages.create
 type AnthropicTool = AnthropicSDKTool
 
+function isSupportedImageType(mediaType: string): mediaType is SupportedImageType {
+  // as: includes() on a readonly tuple of literals only accepts those literals; mediaType is any string
+  return (SUPPORTED_IMAGE_TYPES as readonly string[]).includes(mediaType)
+}
+
+// string in, string out; a block array always maps to a NEW array so later merges never touch the caller's content
+function translateUserContent(content: string | ContentBlock[]): string | AnthropicContentBlock[] {
+  if (typeof content === 'string') return content
+
+  return content.map((block): AnthropicContentBlock => {
+    if (block.type === 'text') return { type: 'text', text: block.text }
+
+    if (!isSupportedImageType(block.mediaType)) {
+      throw new Error(
+        `Unsupported image media type "${block.mediaType}" for Anthropic. Supported: ${SUPPORTED_IMAGE_TYPES.join(', ')}.`
+      )
+    }
+    return { type: 'image', source: { type: 'base64', media_type: block.mediaType, data: block.data } }
+  })
+}
+
+// the API requires tool_result blocks before any other block in a user turn
+function insertToolResult(blocks: AnthropicContentBlock[], toolResult: AnthropicContentBlock): void {
+  const firstOther = blocks.findIndex((b) => b.type !== 'tool_result')
+  if (firstOther === -1) {
+    blocks.push(toolResult)
+  } else {
+    blocks.splice(firstOther, 0, toolResult)
+  }
+}
+
 function translateMessages(messages: Message[]): AnthropicMessage[] {
   const result: AnthropicMessage[] = []
 
   for (const msg of messages) {
     if (msg.role === 'user') {
-      result.push({ role: 'user', content: msg.content })
+      result.push({ role: 'user', content: translateUserContent(msg.content) })
     } else if (msg.role === 'assistant') {
       if (msg.toolCalls && msg.toolCalls.length > 0) {
         const blocks: AnthropicContentBlock[] = []
@@ -74,14 +110,10 @@ function translateMessages(messages: Message[]): AnthropicMessage[] {
       if (last !== undefined && last.role === 'user') {
         // last message is a user message — merge into it
         if (typeof last.content === 'string') {
-          // convert string content to array with text block + tool_result
-          last.content = [
-            { type: 'text', text: last.content },
-            toolResultBlock,
-          ]
-        } else {
-          last.content.push(toolResultBlock)
+          // convert string content to an array with the text block after the tool_result
+          last.content = [{ type: 'text', text: last.content }]
         }
+        insertToolResult(last.content, toolResultBlock)
       } else {
         // no preceding user message — wrap in a new user turn
         result.push({ role: 'user', content: [toolResultBlock] })
