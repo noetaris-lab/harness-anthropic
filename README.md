@@ -53,6 +53,37 @@ generation parameters `temperature`, `maxTokens` (default `4096`), `topP`, and
 - **`bindObserver(observer)`** — attaches an `Observer`. Each `invoke` emits an `"llm.request"` event (`{ modelId, providerName: 'anthropic' }`) before the call and an `"llm.response"` event (`{ tokens: { input, output }, modelId, stopReason, providerName, contextWindowSize? }`) after it.
 - **`setStepContext(ctx)`** — sets the `StepContext` attached to emitted events; called by the harness before each step.
 
+### Image input
+
+A `user` message can carry images next to text. Pass blocks instead of a string:
+
+```ts
+import { readFileSync } from 'node:fs'
+import { Claude } from '@noetaris/harness-anthropic'
+
+const llm = new Claude('claude-3-5-haiku-20241022')
+
+const response = await llm.invoke([
+  {
+    role: 'user',
+    content: [
+      { type: 'image', data: readFileSync('photo.png').toString('base64'), mediaType: 'image/png' },
+      { type: 'text', text: 'What is in this picture?' },
+    ],
+  },
+])
+```
+
+- **Accepted types:** `image/jpeg`, `image/png`, `image/gif`, `image/webp`. The match is exact and case-sensitive.
+- **Anything else throws** before any request is sent, and no `llm.request` event is emitted:
+  `Error: Unsupported image media type "image/bmp" for Anthropic. Supported: image/jpeg, image/png, image/gif, image/webp.`
+- **`data`** is raw base64. The adapter passes it through unchanged, so do not add a `data:` prefix. Only base64 data is supported.
+- **Order** is kept as you give it. Anthropic's vision guide says Claude works best when images come before text.
+- **String content** is sent as before. An array becomes one Anthropic content block per block, in the same order.
+- **Tool results:** when a `tool` message follows a user message, the adapter puts its `tool_result` block before the other blocks of that turn.
+- The adapter does not check that the model can read images. The provider decides.
+- Images kept in session state are stored again on every run. See [Large media in session state](https://github.com/noetaris-lab/harness/blob/main/LIMITATIONS.md).
+
 > **Known limitation (fork/join branches):** `setStepContext` stores the given `StepContext` in an instance field and `invoke()` reads it back when emitting `onEvent`. This is safe when one step runs at a time, but not when a single `Claude` instance is shared across concurrent fork branches (the normal setup — one instance provided once via `h.provide('llm', ...)`): concurrent branches can race on that stored field, and telemetry may be attributed to the wrong branch/step. Not fixed in this release — a correct fix means passing `StepContext` through the call instead of storing it, which is a larger, separate change. If you use `@noetaris/harness`'s fork/join feature with this adapter, treat per-step LLM telemetry as unreliable for concurrently-running branches.
 
 ### `MockClaude`
