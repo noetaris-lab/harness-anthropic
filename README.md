@@ -50,8 +50,7 @@ generation parameters `temperature`, `maxTokens` (default `4096`), `topP`, and
 `thinking` (extended-thinking budget for supported models).
 
 - **`invoke(messages, options?)`** — translates harness `Message[]` and `Tool[]` to Anthropic SDK format, calls `client.messages.create()`, and maps the response back to an `LLMResponse` (including a required `usage: { inputTokens, outputTokens, contextWindowSize? }` field).
-- **`bindObserver(observer)`** — attaches an `Observer`. Each `invoke` emits an `"llm.request"` event (`{ modelId, providerName: 'anthropic' }`) before the call and an `"llm.response"` event (`{ tokens: { input, output }, modelId, stopReason, providerName, contextWindowSize? }`) after it.
-- **`setStepContext(ctx)`** — sets the `StepContext` attached to emitted events; called by the harness before each step.
+- **`withTelemetry(telemetry)`** — returns a per-call-scoped view of the adapter (an `LLM`). The harness calls it once per step, and once per branch, and installs the result as `ctx.llm`, so telemetry travels with each call — concurrent fork branches that share one instance are attributed to their own branch, with no shared field to race on. Callers outside `agent.run()` can instead pass `telemetry` on `invoke`'s options. Each `invoke` emits an `"llm.request"` event (`{ modelId, providerName: 'anthropic', callId }`) before the call and an `"llm.response"` event (`{ tokens: { input, output }, modelId, stopReason, providerName, contextWindowSize?, callId }`) after it; the two share one `callId` so an observer can pair request with response.
 
 ### Image input
 
@@ -85,8 +84,6 @@ const response = await llm.invoke([
 - **Tool results:** when a `tool` message follows a user message, the adapter puts its `tool_result` block before the other blocks of that turn.
 - The adapter does not check that the model can read images. The provider decides.
 - Images kept in session state are stored again on every run. See [Large media in session state](https://github.com/noetaris-lab/harness/blob/main/LIMITATIONS.md).
-
-> **Known limitation (fork/join branches):** `setStepContext` stores the given `StepContext` in an instance field and `invoke()` reads it back when emitting `onEvent`. This is safe when one step runs at a time, but not when a single `Claude` instance is shared across concurrent fork branches (the normal setup — one instance provided once via `h.provide('llm', ...)`): concurrent branches can race on that stored field, and telemetry may be attributed to the wrong branch/step. Not fixed in this release — a correct fix means passing `StepContext` through the call instead of storing it, which is a larger, separate change. If you use `@noetaris/harness`'s fork/join feature with this adapter, treat per-step LLM telemetry as unreliable for concurrently-running branches.
 
 ### `MockClaude`
 
