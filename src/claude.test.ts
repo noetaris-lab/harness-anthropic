@@ -192,83 +192,9 @@ describe('Claude', () => {
 
   })
 
-  describe('Group 3: Observer Integration', () => {
-
-    it('calls observer.onEvent with tokens and modelId after successful invoke', async () => {
-      // arrange
-      mockCreate.mockResolvedValue({
-        content: [{ type: 'text', text: 'ok' }],
-        stop_reason: 'end_turn',
-        usage: { input_tokens: 25, output_tokens: 10 },
-      })
-      const mockObserver = { onEvent: vi.fn() }
-      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
-      claude.bindObserver(mockObserver)
-
-      // act
-      await claude.invoke([{ role: 'user', content: 'hi' }])
-
-      // assert
-      expect(mockObserver.onEvent).toHaveBeenCalledWith(
-        expect.any(Object),
-        'llm.response',
-        { tokens: { input: 25, output: 10 }, modelId: 'claude-sonnet-4-6', stopReason: 'end', providerName: 'anthropic' }
-      )
-    })
-
-    it('does not throw when observer is NOOP_OBSERVER ({})', async () => {
-      // arrange
-      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
-      claude.bindObserver({})
-
-      // act
-      const act = () => claude.invoke([{ role: 'user', content: 'hi' }])
-
-      // assert
-      await expect(act()).resolves.toBeDefined()
-    })
-
-    it('uses zeroed StepContext when setStepContext was never called', async () => {
-      // arrange
-      mockCreate.mockResolvedValue({
-        content: [{ type: 'text', text: 'ok' }],
-        stop_reason: 'end_turn',
-        usage: { input_tokens: 1, output_tokens: 1 },
-      })
-      const mockObserver = { onEvent: vi.fn() }
-      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
-      claude.bindObserver(mockObserver)
-
-      // act
-      await claude.invoke([{ role: 'user', content: 'hi' }])
-
-      // assert
-      expect(mockObserver.onEvent).toHaveBeenCalledWith(
-        { agentId: '', sessionId: '', stepName: '' },
-        'llm.response',
-        expect.any(Object)
-      )
-    })
-
-    it('uses stored StepContext when setStepContext was called before invoke', async () => {
-      // arrange
-      const mockObserver = { onEvent: vi.fn() }
-      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
-      claude.bindObserver(mockObserver)
-      claude.setStepContext({ agentId: 'agent-1', sessionId: 'sess-abc', stepName: 'callModel' })
-
-      // act
-      await claude.invoke([{ role: 'user', content: 'hi' }])
-
-      // assert
-      expect(mockObserver.onEvent).toHaveBeenCalledWith(
-        { agentId: 'agent-1', sessionId: 'sess-abc', stepName: 'callModel' },
-        'llm.response',
-        expect.any(Object)
-      )
-    })
-
-  })
+  // Group 3 (Observer Integration) moved to telemetry.test.ts — the old bindObserver/
+  // setStepContext contract is gone; per-call telemetry emission, stepContext attribution,
+  // token-count mapping, and the NOOP-observer case are covered there.
 
   describe('Group 4: Message Translation', () => {
 
@@ -446,22 +372,7 @@ describe('Claude', () => {
 
   describe('Group 5: Error Propagation', () => {
 
-    it('propagates Anthropic API error unchanged and does not emit llm.response', async () => {
-      // arrange
-      const apiError = new Error('AuthenticationError')
-      mockCreate.mockRejectedValue(apiError)
-      const mockObserver = { onEvent: vi.fn() }
-      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'bad-key' })
-      claude.bindObserver(mockObserver)
-
-      // act
-      const act = () => claude.invoke([{ role: 'user', content: 'hi' }])
-
-      // assert
-      await expect(act()).rejects.toThrow('AuthenticationError')
-      const eventTypes = mockObserver.onEvent.mock.calls.map((c: unknown[]) => c[1])
-      expect(eventTypes).not.toContain('llm.response')
-    })
+    // "propagates API error and does not emit llm.response" → telemetry.test.ts.
 
     it('propagates network error and returns no LLMResponse', async () => {
       // arrange
@@ -676,10 +587,11 @@ describe('Claude', () => {
         })
         const mockObserver = { onEvent: vi.fn() }
         const claude = new Claude('claude-3-5-haiku-20241022', { temperature: 0.9, maxTokens: 2048, topP: 0.7 })
-        claude.bindObserver(mockObserver)
 
         // act
-        await claude.invoke([{ role: 'user', content: 'hi' }])
+        await claude.invoke([{ role: 'user', content: 'hi' }], {
+          telemetry: { observer: mockObserver, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } },
+        })
 
         // assert
         expect(mockObserver.onEvent).toHaveBeenCalledWith(
@@ -704,42 +616,30 @@ describe('Claude', () => {
       // arrange
       const mockObserver = { onEvent: vi.fn() }
       const adapter = new Claude('claude-3-5-haiku-20241022')
-      adapter.bindObserver(mockObserver)
 
       // act
-      await adapter.invoke([{ role: 'user', content: 'hello' }], { tools: [{ name: 'search', description: 'search', inputSchema: {} }] })
+      await adapter.invoke([{ role: 'user', content: 'hello' }], {
+        tools: [{ name: 'search', description: 'search', inputSchema: {} }],
+        telemetry: { observer: mockObserver, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } },
+      })
 
       // assert
       const calls = mockObserver.onEvent.mock.calls
       expect(calls[0]?.[1]).toBe('llm.request')
-      expect(calls[0]?.[2]).toEqual({ modelId: 'claude-3-5-haiku-20241022', providerName: 'anthropic' })
+      expect(calls[0]?.[2]).toMatchObject({ modelId: 'claude-3-5-haiku-20241022', providerName: 'anthropic' })
       expect(mockCreate).toHaveBeenCalledOnce()
       expect(mockObserver.onEvent.mock.invocationCallOrder[0] ?? 0).toBeLessThan(mockCreate.mock.invocationCallOrder[0] ?? 0)
-    })
-
-    it('emits "llm.request" before "llm.response" on successful invoke', async () => {
-      // arrange
-      const mockObserver = { onEvent: vi.fn() }
-      const adapter = new Claude('claude-3-5-haiku-20241022')
-      adapter.bindObserver(mockObserver)
-
-      // act
-      await adapter.invoke([{ role: 'user', content: 'hi' }])
-
-      // assert
-      expect(mockObserver.onEvent).toHaveBeenCalledTimes(2)
-      expect(mockObserver.onEvent.mock.calls[0]?.[1]).toBe('llm.request')
-      expect(mockObserver.onEvent.mock.calls[1]?.[1]).toBe('llm.response')
     })
 
     it('"llm.request" payload excludes messages and tools; "llm.response" payload excludes output', async () => {
       // arrange
       const mockObserver = { onEvent: vi.fn() }
       const adapter = new Claude('claude-3-5-haiku-20241022')
-      adapter.bindObserver(mockObserver)
 
       // act
-      await adapter.invoke([{ role: 'user', content: 'hi' }])
+      await adapter.invoke([{ role: 'user', content: 'hi' }], {
+        telemetry: { observer: mockObserver, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } },
+      })
 
       // assert
       const requestPayload = mockObserver.onEvent.mock.calls[0]?.[2]
@@ -749,22 +649,7 @@ describe('Claude', () => {
       expect(responsePayload).not.toHaveProperty('output')
     })
 
-    it('emits "llm.request" before SDK throw and does not emit "llm.response" on error', async () => {
-      // arrange
-      mockCreate.mockRejectedValue(new Error('AuthenticationError'))
-      const mockObserver = { onEvent: vi.fn() }
-      const adapter = new Claude('claude-3-5-haiku-20241022')
-      adapter.bindObserver(mockObserver)
-
-      // act
-      await expect(adapter.invoke([{ role: 'user', content: 'hi' }])).rejects.toThrow('AuthenticationError')
-
-      // assert
-      expect(mockObserver.onEvent).toHaveBeenCalledTimes(1)
-      expect(mockObserver.onEvent.mock.calls[0]?.[1]).toBe('llm.request')
-    })
-
-    it('resolves normally and does not throw when no observer is bound', async () => {
+    it('resolves normally and does not throw when no telemetry is passed', async () => {
       // arrange
       const adapter = new Claude('claude-3-5-haiku-20241022')
 
@@ -780,37 +665,18 @@ describe('Claude', () => {
       // arrange
       const mockObserver = { onEvent: vi.fn() }
       const adapter = new Claude('claude-3-5-haiku-20241022')
-      adapter.bindObserver(mockObserver)
+      const telemetry = { observer: mockObserver, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } }
 
       // act
-      await adapter.invoke([{ role: 'user', content: 'first' }])
-      await adapter.invoke([{ role: 'user', content: 'second' }])
+      await adapter.invoke([{ role: 'user', content: 'first' }], { telemetry })
+      await adapter.invoke([{ role: 'user', content: 'second' }], { telemetry })
 
       // assert
       expect(mockObserver.onEvent).toHaveBeenCalledTimes(4)
-      expect(mockObserver.onEvent.mock.calls[0]?.[1]).toBe('llm.request')
-      expect(mockObserver.onEvent.mock.calls[1]?.[1]).toBe('llm.response')
-      expect(mockObserver.onEvent.mock.calls[2]?.[1]).toBe('llm.request')
-      expect(mockObserver.onEvent.mock.calls[3]?.[1]).toBe('llm.response')
+      expect(mockObserver.onEvent.mock.calls.map(c => c[1])).toEqual(['llm.request', 'llm.response', 'llm.request', 'llm.response'])
     })
 
-    it('both "llm.request" and "llm.response" carry the StepContext set via setStepContext', async () => {
-      // arrange
-      const mockObserver = { onEvent: vi.fn() }
-      const adapter = new Claude('claude-3-5-haiku-20241022')
-      adapter.bindObserver(mockObserver)
-      const ctx = { agentId: 'agent-5', sessionId: 'sess-99', stepName: 'call-model' }
-      adapter.setStepContext(ctx)
-
-      // act
-      await adapter.invoke([{ role: 'user', content: 'hi' }])
-
-      // assert
-      expect(mockObserver.onEvent.mock.calls[0]?.[0]).toEqual(ctx)
-      expect(mockObserver.onEvent.mock.calls[1]?.[0]).toEqual(ctx)
-      expect(mockObserver.onEvent.mock.calls[0]?.[1]).toBe('llm.request')
-      expect(mockObserver.onEvent.mock.calls[1]?.[1]).toBe('llm.response')
-    })
+    // "before llm.response", "before SDK throw", and "carry StepContext" → telemetry.test.ts.
 
   })
 
@@ -827,45 +693,9 @@ describe('Claude', () => {
       expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ messages: [] }))
     })
 
-    it('uses second observer when bindObserver is called twice', async () => {
-      // arrange
-      mockCreate.mockResolvedValue({
-        content: [{ type: 'text', text: 'ok' }],
-        stop_reason: 'end_turn',
-        usage: { input_tokens: 1, output_tokens: 1 },
-      })
-      const firstObserver = { onEvent: vi.fn() }
-      const secondObserver = { onEvent: vi.fn() }
-      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
-      claude.bindObserver(firstObserver)
-      claude.bindObserver(secondObserver)
-
-      // act
-      await claude.invoke([{ role: 'user', content: 'hi' }])
-
-      // assert
-      expect(secondObserver.onEvent).toHaveBeenCalled()
-      expect(firstObserver.onEvent).not.toHaveBeenCalled()
-    })
-
-    it('uses most recently set StepContext when setStepContext is called twice', async () => {
-      // arrange
-      const mockObserver = { onEvent: vi.fn() }
-      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
-      claude.bindObserver(mockObserver)
-      claude.setStepContext({ agentId: 'a1', sessionId: 's1', stepName: 'step-one' })
-      claude.setStepContext({ agentId: 'a1', sessionId: 's1', stepName: 'step-two' })
-
-      // act
-      await claude.invoke([{ role: 'user', content: 'hi' }])
-
-      // assert
-      expect(mockObserver.onEvent).toHaveBeenCalledWith(
-        { agentId: 'a1', sessionId: 's1', stepName: 'step-two' },
-        'llm.response',
-        expect.any(Object)
-      )
-    })
+    // "uses second observer when bindObserver called twice" and "most recently set
+    // StepContext" tested a per-instance rebinding mechanism that no longer exists — telemetry
+    // is per call now, so there is nothing to rebind. Per-call attribution is in telemetry.test.ts.
 
   })
 
@@ -949,10 +779,12 @@ describe('Claude', () => {
       // arrange
       const mockObserver = { onEvent: vi.fn() }
       const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
-      claude.bindObserver(mockObserver)
 
       // act
-      const result = claude.invoke([{ role: 'user', content: [{ type: 'image', data: 'AAAA', mediaType: 'image/bmp' }] }])
+      const result = claude.invoke(
+        [{ role: 'user', content: [{ type: 'image', data: 'AAAA', mediaType: 'image/bmp' }] }],
+        { telemetry: { observer: mockObserver, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } } },
+      )
 
       // assert
       await expect(result).rejects.toThrow(unsupportedMessage('image/bmp'))

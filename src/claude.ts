@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import type { LLM, Message, ContentBlock, Tool, ToolCall, LLMResponse, LLMUsageEvent, LLMRequestEvent } from '@noetaris/harness-types'
-import type { ObserverAware, Observer, StepContext } from '@noetaris/harness'
+import type { ObserverAware, TelemetryContext } from '@noetaris/harness'
 import Anthropic from '@anthropic-ai/sdk'
 import type { Tool as AnthropicSDKTool } from '@anthropic-ai/sdk/resources/messages/messages.js'
 
@@ -160,14 +161,12 @@ function normalizeResponse(response: Anthropic.Message): Omit<LLMResponse, 'usag
   }
 }
 
-const ZEROED_STEP_CONTEXT: StepContext = { agentId: '', sessionId: '', stepName: '' }
-
 /**
  * {@link LLM} adapter for the Anthropic Messages API.
  *
- * Implements {@link ObserverAware} — when an observer is bound the adapter
- * emits an `'llm.response'` event carrying an `LLMUsageEvent` payload after
- * each successful invocation.
+ * Implements {@link ObserverAware} — when invoked with a `telemetry` context the adapter
+ * emits `'llm.request'` and `'llm.response'` events (each carrying a per-call `callId`) to
+ * that context's observer, attributed to its step.
  *
  * @example
  * ```ts
@@ -179,8 +178,6 @@ export class Claude implements LLM, ObserverAware {
   private readonly client: Anthropic
   private readonly model: string
   private readonly options: ClaudeOptions | undefined
-  private observer: Observer = {}
-  private stepContext: StepContext = ZEROED_STEP_CONTEXT
   private contextWindowSize: number | undefined = undefined
   private contextWindowFetched = false
 
@@ -205,31 +202,27 @@ export class Claude implements LLM, ObserverAware {
     }
   }
 
-  bindObserver(observer: Observer): void {
-    this.observer = observer
-  }
-
   /**
-   * Known limitation (fork/join branches): this stores `ctx` in an instance field, read back
-   * by `invoke()` when emitting `onEvent`. Safe only when one step runs at a time — if this
-   * instance is shared across concurrent fork branches (the normal setup, one instance provided
-   * once), concurrent branches race on this field and telemetry may be attributed to the wrong
-   * branch/step. Not fixed in this release; see @noetaris/harness-anthropic's README.
+   * Return a view of this adapter scoped to the given telemetry. The harness installs the
+   * returned value as the `ctx` slot for a step, so `invoke` carries that step's telemetry
+   * by value — no shared instance state, safe across concurrent fork branches.
    */
-  setStepContext(ctx: StepContext): void {
-    this.stepContext = ctx
+  withTelemetry(tc: TelemetryContext): LLM {
+    return { invoke: (messages, options) => this.invoke(messages, { ...options, telemetry: tc }) }
   }
 
-  async invoke(messages: Message[], options?: { tools?: Tool[] }): Promise<LLMResponse> {
+  async invoke(messages: Message[], options?: { tools?: Tool[]; telemetry?: TelemetryContext }): Promise<LLMResponse> {
     const translatedMessages = translateMessages(messages)
     const tools = options?.tools
+    const tc = options?.telemetry
+    const callId = randomUUID()
 
     if (!this.contextWindowFetched) {
       await this.fetchContextWindow()
     }
 
-    const requestEvent: LLMRequestEvent = { modelId: this.model, providerName: 'anthropic' }
-    this.observer.onEvent?.(this.stepContext, 'llm.request', requestEvent)
+    const requestEvent: LLMRequestEvent = { modelId: this.model, providerName: 'anthropic', callId }
+    tc?.observer.onEvent?.(tc.stepContext, 'llm.request', requestEvent)
 
     const response = await this.client.messages.create({
       model: this.model,
@@ -258,9 +251,10 @@ export class Claude implements LLM, ObserverAware {
       modelId:    this.model,
       stopReason: result.stopReason,
       providerName: 'anthropic',
+      callId,
       ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
     }
-    this.observer.onEvent?.(this.stepContext, 'llm.response', event)
+    tc?.observer.onEvent?.(tc.stepContext, 'llm.response', event)
 
     return result
   }

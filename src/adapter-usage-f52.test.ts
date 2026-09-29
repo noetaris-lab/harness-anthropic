@@ -82,10 +82,11 @@ describe('Claude — AdapterUsageF52', () => {
       })
       const observer = { emit: vi.fn() }
       const claude = new Claude('claude-opus-4-5', { apiKey: 'test-key' })
-      claude.bindObserver({ onEvent: observer.emit })
 
       // act
-      const result = await claude.invoke(messages)
+      const result = await claude.invoke(messages, {
+        telemetry: { observer: { onEvent: observer.emit }, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } },
+      })
 
       // assert
       expect(result.usage.contextWindowSize).toBeUndefined()
@@ -148,10 +149,11 @@ describe('Claude — AdapterUsageF52', () => {
       })
       const observer = { onEvent: vi.fn() }
       const claude = new Claude('claude-opus-4-5', { apiKey: 'test-key' })
-      claude.bindObserver(observer)
 
       // act
-      const result = await claude.invoke(messages)
+      const result = await claude.invoke(messages, {
+        telemetry: { observer, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } },
+      })
 
       // assert
       expect(result.usage.inputTokens).toBe(100)
@@ -180,10 +182,10 @@ describe('MockClaude — AdapterUsageF52', () => {
         stopReason: 'end',
         usage: { inputTokens: 0, outputTokens: 0 },
       })
-      mockClaude.bindObserver(observer)
-
       // act
-      const result = await mockClaude.invoke(messages)
+      const result = await mockClaude.invoke(messages, {
+        telemetry: { observer, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } },
+      })
 
       // assert
       expect(result.usage).toEqual({ inputTokens: 0, outputTokens: 0 })
