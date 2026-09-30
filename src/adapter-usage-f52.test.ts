@@ -18,6 +18,9 @@ vi.mock('@anthropic-ai/sdk', () => {
 import { Claude } from './claude.js'
 import { MockClaude } from './mock-claude.js'
 
+// A TelemetryContext `within` with no observer scope: runs fn directly.
+const passthroughWithin = <T>(_type: string, _payload: unknown, fn: () => Promise<T>): Promise<T> => fn()
+
 const messages: Message[] = [{ role: 'user', content: 'Hello' }]
 
 const minimalCreateResponse = {
@@ -85,7 +88,7 @@ describe('Claude — AdapterUsageF52', () => {
 
       // act
       const result = await claude.invoke(messages, {
-        telemetry: { observer: { onEvent: observer.emit }, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } },
+        telemetry: { observer: { onEvent: observer.emit }, stepContext: { agentId: 'a', sessionId: 's', runId: 'r', stepName: 'call' }, within: passthroughWithin },
       })
 
       // assert
@@ -152,7 +155,7 @@ describe('Claude — AdapterUsageF52', () => {
 
       // act
       const result = await claude.invoke(messages, {
-        telemetry: { observer, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } },
+        telemetry: { observer, stepContext: { agentId: 'a', sessionId: 's', runId: 'r', stepName: 'call' }, within: passthroughWithin },
       })
 
       // assert
@@ -184,7 +187,7 @@ describe('MockClaude — AdapterUsageF52', () => {
       })
       // act
       const result = await mockClaude.invoke(messages, {
-        telemetry: { observer, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } },
+        telemetry: { observer, stepContext: { agentId: 'a', sessionId: 's', runId: 'r', stepName: 'call' }, within: passthroughWithin },
       })
 
       // assert

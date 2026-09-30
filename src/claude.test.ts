@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { Message } from '@noetaris/harness-types'
 import { Claude } from './claude.js'
 
+// A TelemetryContext `within` with no observer scope: runs fn directly.
+const passthroughWithin = <T>(_type: string, _payload: unknown, fn: () => Promise<T>): Promise<T> => fn()
+
 // minimal end-turn response used across multiple test cases
 const minimalEndTurnResponse = {
   content: [{ type: 'text', text: 'ok' }],
@@ -590,7 +593,7 @@ describe('Claude', () => {
 
         // act
         await claude.invoke([{ role: 'user', content: 'hi' }], {
-          telemetry: { observer: mockObserver, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } },
+          telemetry: { observer: mockObserver, stepContext: { agentId: 'a', sessionId: 's', runId: 'r', stepName: 'call' }, within: passthroughWithin },
         })
 
         // assert
@@ -620,7 +623,7 @@ describe('Claude', () => {
       // act
       await adapter.invoke([{ role: 'user', content: 'hello' }], {
         tools: [{ name: 'search', description: 'search', inputSchema: {} }],
-        telemetry: { observer: mockObserver, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } },
+        telemetry: { observer: mockObserver, stepContext: { agentId: 'a', sessionId: 's', runId: 'r', stepName: 'call' }, within: passthroughWithin },
       })
 
       // assert
@@ -638,7 +641,7 @@ describe('Claude', () => {
 
       // act
       await adapter.invoke([{ role: 'user', content: 'hi' }], {
-        telemetry: { observer: mockObserver, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } },
+        telemetry: { observer: mockObserver, stepContext: { agentId: 'a', sessionId: 's', runId: 'r', stepName: 'call' }, within: passthroughWithin },
       })
 
       // assert
@@ -665,7 +668,7 @@ describe('Claude', () => {
       // arrange
       const mockObserver = { onEvent: vi.fn() }
       const adapter = new Claude('claude-3-5-haiku-20241022')
-      const telemetry = { observer: mockObserver, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } }
+      const telemetry = { observer: mockObserver, stepContext: { agentId: 'a', sessionId: 's', runId: 'r', stepName: 'call' }, within: passthroughWithin }
 
       // act
       await adapter.invoke([{ role: 'user', content: 'first' }], { telemetry })
@@ -783,7 +786,7 @@ describe('Claude', () => {
       // act
       const result = claude.invoke(
         [{ role: 'user', content: [{ type: 'image', data: 'AAAA', mediaType: 'image/bmp' }] }],
-        { telemetry: { observer: mockObserver, stepContext: { agentId: 'a', sessionId: 's', stepName: 'call' } } },
+        { telemetry: { observer: mockObserver, stepContext: { agentId: 'a', sessionId: 's', runId: 'r', stepName: 'call' }, within: passthroughWithin } },
       )
 
       // assert

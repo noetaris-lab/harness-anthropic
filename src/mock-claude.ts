@@ -10,6 +10,15 @@ export class MockClaudeEmptyQueueError extends Error {
   }
 }
 
+/** Options for {@link MockClaude}. */
+export interface MockClaudeOptions {
+  /**
+   * Put the `messages` and `tools` passed to `invoke` on `"llm.request"` and the returned
+   * response (`output`) on `"llm.response"`, as the real adapter's `captureIO` does. Default: `false`.
+   */
+  captureIO?: boolean
+}
+
 /**
  * In-memory test double for {@link Claude}.
  *
@@ -30,12 +39,15 @@ export class MockClaude implements LLM, ObserverAware {
   lastMessages: Message[] = []
 
   private queue: LLMResponse[] = []
+  private readonly captureIO: boolean
 
   /**
    * @param responses - One or more responses to queue up front. May also be
    *   added later via {@link enqueue}.
+   * @param options - See {@link MockClaudeOptions}.
    */
-  constructor(responses?: LLMResponse | LLMResponse[]) {
+  constructor(responses?: LLMResponse | LLMResponse[], options?: MockClaudeOptions) {
+    this.captureIO = options?.captureIO === true
     if (responses !== undefined) {
       this.enqueue(responses)
     }
@@ -53,18 +65,28 @@ export class MockClaude implements LLM, ObserverAware {
 
   async invoke(messages: Message[], options?: { tools?: Tool[]; telemetry?: TelemetryContext }): Promise<LLMResponse> {
     const tc = options?.telemetry
+    const tools = options?.tools
     const callId = randomUUID()
-    const requestEvent: LLMRequestEvent = { modelId: 'mock', providerName: 'mock', callId }
+    const requestEvent: LLMRequestEvent = {
+      modelId: 'mock',
+      providerName: 'mock',
+      callId,
+      ...(this.captureIO ? { messages } : {}),
+      ...(this.captureIO && tools !== undefined ? { tools } : {}),
+    }
     tc?.observer.onEvent?.(tc.stepContext, 'llm.request', requestEvent)
 
-    if (this.queue.length === 0) {
-      throw new MockClaudeEmptyQueueError()
+    // Answer inside the same scope a real adapter gives its provider call.
+    const respond = async (): Promise<LLMResponse> => {
+      if (this.queue.length === 0) {
+        throw new MockClaudeEmptyQueueError()
+      }
+      // sticky-last: dequeue only when more than one element remains
+      return this.queue.length > 1
+        ? (this.queue.shift() as LLMResponse) // as: shift() on non-empty array is always defined; length > 1 is checked above
+        : (this.queue[0] as LLMResponse) // as: queue.length === 1 guaranteed by the empty check; index 0 is always defined
     }
-
-    // sticky-last: dequeue only when more than one element remains
-    const response: LLMResponse = this.queue.length > 1
-      ? (this.queue.shift() as LLMResponse) // as: shift() on non-empty array is always defined; length > 1 is checked above
-      : (this.queue[0] as LLMResponse) // as: queue.length === 1 guaranteed by the empty check; index 0 is always defined
+    const response = tc !== undefined ? await tc.within('llm.request', { callId }, respond) : await respond()
 
     this.lastMessages = messages
 
@@ -74,6 +96,7 @@ export class MockClaude implements LLM, ObserverAware {
       stopReason: response.stopReason,
       providerName: 'mock',
       callId,
+      ...(this.captureIO ? { output: response } : {}),
     }
     tc?.observer.onEvent?.(tc.stepContext, 'llm.response', event)
 

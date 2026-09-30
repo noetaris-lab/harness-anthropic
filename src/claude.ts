@@ -30,6 +30,13 @@ export interface ClaudeOptions {
     type: 'enabled'
     budgetTokens: number
   }
+  /**
+   * Put the prompt (`messages` and `tools`, as sent to the provider) on the `"llm.request"`
+   * event and the normalised response (`output`) on `"llm.response"`. They may contain
+   * sensitive data. An OTel observer also needs `captureInputs` / `captureOutputs` to record
+   * them. Default: `false`.
+   */
+  captureIO?: boolean
 }
 
 const SUPPORTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'] as const
@@ -221,18 +228,28 @@ export class Claude implements LLM, ObserverAware {
       await this.fetchContextWindow()
     }
 
-    const requestEvent: LLMRequestEvent = { modelId: this.model, providerName: 'anthropic', callId }
+    const translatedTools = tools !== undefined ? translateTools(tools) : undefined
+    const captureIO = this.options?.captureIO === true
+    const requestEvent: LLMRequestEvent = {
+      modelId: this.model,
+      providerName: 'anthropic',
+      callId,
+      ...(captureIO ? { messages: translatedMessages } : {}),
+      ...(captureIO && translatedTools !== undefined ? { tools: translatedTools } : {}),
+    }
     tc?.observer.onEvent?.(tc.stepContext, 'llm.request', requestEvent)
 
-    const response = await this.client.messages.create({
+    const request = () => this.client.messages.create({
       model: this.model,
       messages: translatedMessages,
       max_tokens: this.options?.maxTokens ?? 4096,
       ...(this.options?.temperature !== undefined ? { temperature: this.options.temperature } : {}),
       ...(this.options?.topP !== undefined ? { top_p: this.options.topP } : {}),
       ...(this.options?.thinking !== undefined ? { thinking: { type: this.options.thinking.type, budget_tokens: this.options.thinking.budgetTokens } } : {}),
-      ...(tools !== undefined ? { tools: translateTools(tools) } : {}),
+      ...(translatedTools !== undefined ? { tools: translatedTools } : {}),
     })
+    // The provider call runs inside the chat span's scope, so HTTP instrumentation nests under it.
+    const response = tc !== undefined ? await tc.within('llm.request', { callId }, request) : await request()
 
     const normalized = normalizeResponse(response)
     const contextWindowSize = this.contextWindowSize
@@ -253,6 +270,7 @@ export class Claude implements LLM, ObserverAware {
       providerName: 'anthropic',
       callId,
       ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
+      ...(captureIO ? { output: result } : {}),
     }
     tc?.observer.onEvent?.(tc.stepContext, 'llm.response', event)
 

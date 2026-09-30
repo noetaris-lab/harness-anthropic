@@ -3,6 +3,9 @@ import { MockClaude, MockClaudeEmptyQueueError } from './mock-claude.js'
 import type { LLMResponse, Message } from '@noetaris/harness-types'
 import type { StepContext } from '@noetaris/harness'
 
+// A TelemetryContext `within` with no observer scope: runs fn directly.
+const passthroughWithin = <T>(_type: string, _payload: unknown, fn: () => Promise<T>): Promise<T> => fn()
+
 describe('MockClaude', () => {
 
   describe('Group 1: Queue — single response (sticky last)', () => {
@@ -156,7 +159,7 @@ describe('MockClaude', () => {
 
   describe('Group 8: "llm.request" emission', () => {
 
-    const stepCtx: StepContext = { agentId: 'a', sessionId: 's', stepName: 'call' }
+    const stepCtx: StepContext = { agentId: 'a', sessionId: 's', runId: 'r', stepName: 'call' }
 
     it('"llm.request" payload has modelId/providerName and excludes messages/tools; "llm.response" excludes output', async () => {
       // arrange
@@ -165,7 +168,7 @@ describe('MockClaude', () => {
       const mockObserver = { onEvent: vi.fn() }
 
       // act
-      await adapter.invoke([], { telemetry: { observer: mockObserver, stepContext: stepCtx } })
+      await adapter.invoke([], { telemetry: { observer: mockObserver, stepContext: stepCtx, within: passthroughWithin } })
 
       // assert
       const calls = mockObserver.onEvent.mock.calls
@@ -182,7 +185,7 @@ describe('MockClaude', () => {
       const mockObserver = { onEvent: vi.fn() }
 
       // act
-      await expect(adapter.invoke([], { telemetry: { observer: mockObserver, stepContext: stepCtx } })).rejects.toThrow(MockClaudeEmptyQueueError)
+      await expect(adapter.invoke([], { telemetry: { observer: mockObserver, stepContext: stepCtx, within: passthroughWithin } })).rejects.toThrow(MockClaudeEmptyQueueError)
 
       // assert
       expect(mockObserver.onEvent).toHaveBeenCalledTimes(1)
@@ -206,7 +209,7 @@ describe('MockClaude', () => {
       const response: LLMResponse = { text: 'hi', toolCalls: [], stopReason: 'end', usage: { inputTokens: 0, outputTokens: 0 } }
       const adapter = new MockClaude(response)
       const mockObserver = { onEvent: vi.fn() }
-      const telemetry = { observer: mockObserver, stepContext: stepCtx }
+      const telemetry = { observer: mockObserver, stepContext: stepCtx, within: passthroughWithin }
 
       // act
       await adapter.invoke([], { telemetry })
