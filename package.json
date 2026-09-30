@@ -1,6 +1,6 @@
 {
   "name": "@noetaris/harness-anthropic",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Anthropic Claude adapter for @noetaris/harness",
   "type": "module",
   "repository": {
@@ -39,7 +39,7 @@
     ]
   },
   "peerDependencies": {
-    "@noetaris/harness": ">=0.5.0",
+    "@noetaris/harness": ">=0.7.0",
     "@noetaris/harness-types": ">=0.6.0"
   },
   "devDependencies": {
