@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import type { LLM, Message, Tool, LLMResponse, LLMUsageEvent, LLMRequestEvent } from '@noetaris/harness-types'
+import type { LLM, Message, Tool, LLMResponse, LLMUsageEvent, LLMRequestEvent, LLMErrorEvent } from '@noetaris/harness-types'
 import type { ObserverAware, TelemetryContext } from '@noetaris/harness'
+
+const PROVIDER_NAME = 'mock'
 
 /** Thrown by {@link MockClaude} when `invoke` is called with no responses queued. */
 export class MockClaudeEmptyQueueError extends Error {
@@ -69,34 +71,42 @@ export class MockClaude implements LLM, ObserverAware {
     const callId = randomUUID()
     const requestEvent: LLMRequestEvent = {
       modelId: 'mock',
-      providerName: 'mock',
+      providerName: PROVIDER_NAME,
       callId,
       ...(this.captureIO ? { messages } : {}),
       ...(this.captureIO && tools !== undefined ? { tools } : {}),
     }
     tc?.observer.onEvent?.(tc.stepContext, 'llm.request', requestEvent)
 
-    // Answer inside the same scope a real adapter gives its provider call.
-    const respond = async (): Promise<LLMResponse> => {
-      if (this.queue.length === 0) {
-        throw new MockClaudeEmptyQueueError()
+    let response: LLMResponse
+    let event: LLMUsageEvent
+    try {
+      // Answer inside the same scope a real adapter gives its provider call.
+      const respond = async (): Promise<LLMResponse> => {
+        if (this.queue.length === 0) {
+          throw new MockClaudeEmptyQueueError()
+        }
+        // sticky-last: dequeue only when more than one element remains
+        return this.queue.length > 1
+          ? (this.queue.shift() as LLMResponse) // as: shift() on non-empty array is always defined; length > 1 is checked above
+          : (this.queue[0] as LLMResponse) // as: queue.length === 1 guaranteed by the empty check; index 0 is always defined
       }
-      // sticky-last: dequeue only when more than one element remains
-      return this.queue.length > 1
-        ? (this.queue.shift() as LLMResponse) // as: shift() on non-empty array is always defined; length > 1 is checked above
-        : (this.queue[0] as LLMResponse) // as: queue.length === 1 guaranteed by the empty check; index 0 is always defined
-    }
-    const response = tc !== undefined ? await tc.within('llm.request', { callId }, respond) : await respond()
+      response = tc !== undefined ? await tc.within('llm.request', { callId }, respond) : await respond()
 
-    this.lastMessages = messages
+      this.lastMessages = messages
 
-    const event: LLMUsageEvent = {
-      tokens:     { input: 0, output: 0 },
-      modelId:    'mock',
-      stopReason: response.stopReason,
-      providerName: 'mock',
-      callId,
-      ...(this.captureIO ? { output: response } : {}),
+      event = {
+        tokens:     { input: 0, output: 0 },
+        modelId:    'mock',
+        stopReason: response.stopReason,
+        providerName: PROVIDER_NAME,
+        callId,
+        ...(this.captureIO ? { output: response } : {}),
+      }
+    } catch (error) {
+      const errorEvent: LLMErrorEvent = { callId, modelId: requestEvent.modelId, providerName: PROVIDER_NAME, error }
+      tc?.observer.onEvent?.(tc.stepContext, 'llm.error', errorEvent)
+      throw error
     }
     tc?.observer.onEvent?.(tc.stepContext, 'llm.response', event)
 

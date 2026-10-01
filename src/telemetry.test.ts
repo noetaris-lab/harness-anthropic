@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { Claude } from './claude.js'
-import { MockClaude } from './mock-claude.js'
+import { MockClaude, MockClaudeEmptyQueueError } from './mock-claude.js'
 import type { Observer, TelemetryContext } from '@noetaris/harness'
 
 const endTurn = {
@@ -204,7 +204,7 @@ describe('Claude — llm.request scope and captureIO', () => {
     expect(log).toEqual(['retrieve', 'within>', 'provider', '<within'])
   })
 
-  it('propagates a provider error through the scope unchanged', async () => {
+  it('emits llm.error and propagates a provider error through the scope unchanged', async () => {
     const failure = new Error('AuthErr')
     mockCreate.mockRejectedValue(failure)
     const { within, calls } = recordingWithin([])
@@ -214,7 +214,8 @@ describe('Claude — llm.request scope and captureIO', () => {
     await expect(claude.invoke([{ role: 'user', content: 'hi' }], { telemetry: telemetryFor(rec.observer, within) })).rejects.toBe(failure)
 
     expect(calls).toHaveLength(1)
-    expect(rec.events.map(e => e.type)).toEqual(['llm.request'])
+    expect(rec.events.map(e => e.type)).toEqual(['llm.request', 'llm.error'])
+    expect(rec.events[1]!.payload).toEqual({ callId: rec.request().callId, modelId: 'claude-sonnet-4-6', providerName: 'anthropic', error: failure })
   })
 
   it('omits content without captureIO', async () => {
@@ -228,15 +229,15 @@ describe('Claude — llm.request scope and captureIO', () => {
     expect('output' in rec.response()).toBe(false)
   })
 
-  it('puts the sent messages and tools and the returned response on events with captureIO', async () => {
+  it('puts the invoke messages and tools and the returned response on events with captureIO', async () => {
     const rec = recordingObserver([])
-    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k', captureIO: true })
+    const llm = new Claude('claude-sonnet-4-6', { apiKey: 'k', captureIO: true })
+    const messages = [{ role: 'user' as const, content: 'hi' }]
 
-    const result = await claude.invoke([{ role: 'user', content: 'hi' }], { tools, telemetry: telemetryFor(rec.observer) })
+    const result = await llm.invoke(messages, { tools, telemetry: telemetryFor(rec.observer) })
 
-    const sent = mockCreate.mock.calls[0]![0] as { messages: unknown; tools: unknown }
-    expect(rec.request().messages).toBe(sent.messages)
-    expect(rec.request().tools).toBe(sent.tools)
+    expect(rec.request().messages).toBe(messages)
+    expect(rec.request().tools).toBe(tools)
     expect(rec.response().output).toBe(result)
   })
 
@@ -288,5 +289,38 @@ describe('MockClaude — llm.request scope and captureIO', () => {
 
     expect('messages' in rec.request()).toBe(true)
     expect('tools' in rec.request()).toBe(false)
+  })
+})
+
+describe('Claude — llm.error', () => {
+  it('emits llm.error when the response cannot be normalized (no usage)', async () => {
+    mockCreate.mockResolvedValue({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' })
+    const rec = recordingObserver([])
+    const llm = new Claude('claude-sonnet-4-6', { apiKey: 'k' })
+
+    const error = await llm.invoke([{ role: 'user', content: 'hi' }], { telemetry: telemetryFor(rec.observer) }).catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(rec.events.map(e => e.type)).toEqual(['llm.request', 'llm.error'])
+    expect(rec.events[1]!.payload).toEqual({ callId: rec.request().callId, modelId: 'claude-sonnet-4-6', providerName: 'anthropic', error })
+  })
+
+  it('rejects with the provider error unchanged without telemetry', async () => {
+    const failure = new Error('AuthErr')
+    mockCreate.mockRejectedValue(failure)
+    const llm = new Claude('claude-sonnet-4-6', { apiKey: 'k' })
+
+    await expect(llm.invoke([{ role: 'user', content: 'hi' }])).rejects.toBe(failure)
+  })
+
+  it('MockClaude emits llm.error when its queue is empty', async () => {
+    const rec = recordingObserver([])
+    const mock = new MockClaude()
+
+    const error = await mock.invoke([{ role: 'user', content: 'hi' }], { telemetry: telemetryFor(rec.observer) }).catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(MockClaudeEmptyQueueError)
+    expect(rec.events.map(e => e.type)).toEqual(['llm.request', 'llm.error'])
+    expect(rec.events[1]!.payload).toEqual({ callId: rec.request().callId, modelId: 'mock', providerName: 'mock', error })
   })
 })

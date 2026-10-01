@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import type { LLM, Message, ContentBlock, Tool, ToolCall, LLMResponse, LLMUsageEvent, LLMRequestEvent } from '@noetaris/harness-types'
+import type { LLM, Message, ContentBlock, Tool, ToolCall, LLMResponse, LLMUsageEvent, LLMRequestEvent, LLMErrorEvent } from '@noetaris/harness-types'
 import type { ObserverAware, TelemetryContext } from '@noetaris/harness'
 import Anthropic from '@anthropic-ai/sdk'
 import type { Tool as AnthropicSDKTool } from '@anthropic-ai/sdk/resources/messages/messages.js'
+
+const PROVIDER_NAME = 'anthropic'
 
 /** Options for {@link Claude}. */
 export interface ClaudeOptions {
@@ -31,10 +33,10 @@ export interface ClaudeOptions {
     budgetTokens: number
   }
   /**
-   * Put the prompt (`messages` and `tools`, as sent to the provider) on the `"llm.request"`
-   * event and the normalised response (`output`) on `"llm.response"`. They may contain
-   * sensitive data. An OTel observer also needs `captureInputs` / `captureOutputs` to record
-   * them. Default: `false`.
+   * Put the prompt (the `messages` and `tools` passed to `invoke`, not the translated
+   * provider payload) on the `"llm.request"` event and the normalised response (`output`)
+   * on `"llm.response"`. They may contain sensitive data. An OTel observer also needs
+   * `captureInputs` / `captureOutputs` to record them. Default: `false`.
    */
   captureIO?: boolean
 }
@@ -172,8 +174,8 @@ function normalizeResponse(response: Anthropic.Message): Omit<LLMResponse, 'usag
  * {@link LLM} adapter for the Anthropic Messages API.
  *
  * Implements {@link ObserverAware} — when invoked with a `telemetry` context the adapter
- * emits `'llm.request'` and `'llm.response'` events (each carrying a per-call `callId`) to
- * that context's observer, attributed to its step.
+ * emits `'llm.request'`, then `'llm.response'` or, when the call throws, `'llm.error'`
+ * (each carrying a per-call `callId`) to that context's observer, attributed to its step.
  *
  * @example
  * ```ts
@@ -232,45 +234,53 @@ export class Claude implements LLM, ObserverAware {
     const captureIO = this.options?.captureIO === true
     const requestEvent: LLMRequestEvent = {
       modelId: this.model,
-      providerName: 'anthropic',
+      providerName: PROVIDER_NAME,
       callId,
-      ...(captureIO ? { messages: translatedMessages } : {}),
-      ...(captureIO && translatedTools !== undefined ? { tools: translatedTools } : {}),
+      ...(captureIO ? { messages } : {}),
+      ...(captureIO && tools !== undefined ? { tools } : {}),
     }
     tc?.observer.onEvent?.(tc.stepContext, 'llm.request', requestEvent)
 
-    const request = () => this.client.messages.create({
-      model: this.model,
-      messages: translatedMessages,
-      max_tokens: this.options?.maxTokens ?? 4096,
-      ...(this.options?.temperature !== undefined ? { temperature: this.options.temperature } : {}),
-      ...(this.options?.topP !== undefined ? { top_p: this.options.topP } : {}),
-      ...(this.options?.thinking !== undefined ? { thinking: { type: this.options.thinking.type, budget_tokens: this.options.thinking.budgetTokens } } : {}),
-      ...(translatedTools !== undefined ? { tools: translatedTools } : {}),
-    })
-    // The provider call runs inside the chat span's scope, so HTTP instrumentation nests under it.
-    const response = tc !== undefined ? await tc.within('llm.request', { callId }, request) : await request()
+    let result: LLMResponse
+    let event: LLMUsageEvent
+    try {
+      const request = () => this.client.messages.create({
+        model: this.model,
+        messages: translatedMessages,
+        max_tokens: this.options?.maxTokens ?? 4096,
+        ...(this.options?.temperature !== undefined ? { temperature: this.options.temperature } : {}),
+        ...(this.options?.topP !== undefined ? { top_p: this.options.topP } : {}),
+        ...(this.options?.thinking !== undefined ? { thinking: { type: this.options.thinking.type, budget_tokens: this.options.thinking.budgetTokens } } : {}),
+        ...(translatedTools !== undefined ? { tools: translatedTools } : {}),
+      })
+      // The provider call runs inside the chat span's scope, so HTTP instrumentation nests under it.
+      const response = tc !== undefined ? await tc.within('llm.request', { callId }, request) : await request()
 
-    const normalized = normalizeResponse(response)
-    const contextWindowSize = this.contextWindowSize
+      const normalized = normalizeResponse(response)
+      const contextWindowSize = this.contextWindowSize
 
-    const result: LLMResponse = {
-      ...normalized,
-      usage: {
-        inputTokens: response.usage.input_tokens,
-        outputTokens: response.usage.output_tokens,
+      result = {
+        ...normalized,
+        usage: {
+          inputTokens: response.usage.input_tokens,
+          outputTokens: response.usage.output_tokens,
+          ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
+        },
+      }
+
+      event = {
+        tokens:     { input: response.usage.input_tokens, output: response.usage.output_tokens },
+        modelId:    this.model,
+        stopReason: result.stopReason,
+        providerName: PROVIDER_NAME,
+        callId,
         ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
-      },
-    }
-
-    const event: LLMUsageEvent = {
-      tokens:     { input: response.usage.input_tokens, output: response.usage.output_tokens },
-      modelId:    this.model,
-      stopReason: result.stopReason,
-      providerName: 'anthropic',
-      callId,
-      ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
-      ...(captureIO ? { output: result } : {}),
+        ...(captureIO ? { output: result } : {}),
+      }
+    } catch (error) {
+      const errorEvent: LLMErrorEvent = { callId, modelId: requestEvent.modelId, providerName: PROVIDER_NAME, error }
+      tc?.observer.onEvent?.(tc.stepContext, 'llm.error', errorEvent)
+      throw error
     }
     tc?.observer.onEvent?.(tc.stepContext, 'llm.response', event)
 

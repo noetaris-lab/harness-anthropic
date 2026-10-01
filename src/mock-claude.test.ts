@@ -179,7 +179,7 @@ describe('MockClaude', () => {
       expect(calls[1]?.[2]).not.toHaveProperty('output')
     })
 
-    it('emits "llm.request" before MockClaudeEmptyQueueError throw and does not emit "llm.response"', async () => {
+    it('emits "llm.request", then "llm.error" instead of "llm.response", when MockClaudeEmptyQueueError is thrown', async () => {
       // arrange
       const adapter = new MockClaude()
       const mockObserver = { onEvent: vi.fn() }
@@ -188,8 +188,7 @@ describe('MockClaude', () => {
       await expect(adapter.invoke([], { telemetry: { observer: mockObserver, stepContext: stepCtx, within: passthroughWithin } })).rejects.toThrow(MockClaudeEmptyQueueError)
 
       // assert
-      expect(mockObserver.onEvent).toHaveBeenCalledTimes(1)
-      expect(mockObserver.onEvent.mock.calls[0]?.[1]).toBe('llm.request')
+      expect(mockObserver.onEvent.mock.calls.map(c => c[1])).toEqual(['llm.request', 'llm.error'])
     })
 
     it('returns queued response normally when no telemetry is passed', async () => {
