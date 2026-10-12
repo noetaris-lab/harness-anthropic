@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import type { LLM, Message, ContentBlock, Tool, ToolCall, LLMResponse, LLMUsageEvent, LLMRequestEvent, LLMErrorEvent } from '@noetaris/harness-types'
+import type { LLM, Message, ContentBlock, TextBlock, Tool, ToolCall, LLMResponse, LLMUsageEvent, LLMRequestEvent, LLMErrorEvent, InvokeOptions } from '@noetaris/harness-types'
 import type { ObserverAware, TelemetryContext } from '@noetaris/harness'
 import Anthropic from '@anthropic-ai/sdk'
 import type { Tool as AnthropicSDKTool } from '@anthropic-ai/sdk/resources/messages/messages.js'
+import { eventTokens } from './usage.js'
 
 const PROVIDER_NAME = 'anthropic'
 
@@ -36,18 +37,35 @@ export interface ClaudeOptions {
    * Put the prompt (the `messages` and `tools` passed to `invoke`, not the translated
    * provider payload) on the `"llm.request"` event and the normalised response (`output`)
    * on `"llm.response"`. They may contain sensitive data. An OTel observer also needs
-   * `captureInputs` / `captureOutputs` to record them. Default: `false`.
+   * `captureInputs` / `captureOutputs` to record them. The `system` option is put there too.
+   * Default: `false`.
    */
   captureIO?: boolean
+  /**
+   * Send a top-level `cache_control: { type: 'ephemeral' }` on every request, so Anthropic caches
+   * the request up to its last cacheable block without any `cachePoint`. It may use one of
+   * Anthropic's 4 cache slots; the adapter counts only explicit `cachePoint`s toward that limit.
+   * Default: `false`.
+   */
+  autoCache?: boolean
 }
+
+/** Anthropic allows at most this many cache breakpoints per request. */
+const MAX_CACHE_POINTS = 4
+
+const EPHEMERAL = { type: 'ephemeral' } as const
 
 const SUPPORTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'] as const
 
 type SupportedImageType = typeof SUPPORTED_IMAGE_TYPES[number]
 
+type CacheControl = { cache_control?: typeof EPHEMERAL }
+
+type AnthropicTextBlock = { type: 'text'; text: string } & CacheControl
+
 type AnthropicContentBlock =
-  | { type: 'text'; text: string }
-  | { type: 'image'; source: { type: 'base64'; media_type: SupportedImageType; data: string } }
+  | AnthropicTextBlock
+  | ({ type: 'image'; source: { type: 'base64'; media_type: SupportedImageType; data: string } } & CacheControl)
   | { type: 'tool_use'; id: string; name: string; input: unknown }
   | { type: 'tool_result'; tool_use_id: string; content: string }
 
@@ -64,20 +82,41 @@ function isSupportedImageType(mediaType: string): mediaType is SupportedImageTyp
   return (SUPPORTED_IMAGE_TYPES as readonly string[]).includes(mediaType)
 }
 
+// cachePoint: true becomes Anthropic's cache_control marker; an unmarked block gets no key
+function cacheControl(block: ContentBlock): CacheControl {
+  return block.cachePoint === true ? { cache_control: EPHEMERAL } : {}
+}
+
+function translateTextBlock(block: TextBlock): AnthropicTextBlock {
+  return { type: 'text', text: block.text, ...cacheControl(block) }
+}
+
 // string in, string out; a block array always maps to a NEW array so later merges never touch the caller's content
 function translateUserContent(content: string | ContentBlock[]): string | AnthropicContentBlock[] {
   if (typeof content === 'string') return content
 
   return content.map((block): AnthropicContentBlock => {
-    if (block.type === 'text') return { type: 'text', text: block.text }
+    if (block.type === 'text') return translateTextBlock(block)
 
     if (!isSupportedImageType(block.mediaType)) {
       throw new Error(
         `Unsupported image media type "${block.mediaType}" for Anthropic. Supported: ${SUPPORTED_IMAGE_TYPES.join(', ')}.`
       )
     }
-    return { type: 'image', source: { type: 'base64', media_type: block.mediaType, data: block.data } }
+    return { type: 'image', source: { type: 'base64', media_type: block.mediaType, data: block.data }, ...cacheControl(block) }
   })
+}
+
+function translateSystem(system: string | TextBlock[]): string | AnthropicTextBlock[] {
+  return typeof system === 'string' ? system : system.map(translateTextBlock)
+}
+
+function countCachePoints(messages: Message[], system: string | TextBlock[] | undefined): number {
+  const blocks: ContentBlock[] = Array.isArray(system) ? [...system] : []
+  for (const msg of messages) {
+    if (msg.role === 'user' && typeof msg.content !== 'string') blocks.push(...msg.content)
+  }
+  return blocks.filter((b) => b.cachePoint === true).length
 }
 
 // the API requires tool_result blocks before any other block in a user turn
@@ -220,15 +259,31 @@ export class Claude implements LLM, ObserverAware {
     return { invoke: (messages, options) => this.invoke(messages, { ...options, telemetry: tc }) }
   }
 
-  async invoke(messages: Message[], options?: { tools?: Tool[]; telemetry?: TelemetryContext }): Promise<LLMResponse> {
+  async invoke(messages: Message[], options?: InvokeOptions & { telemetry?: TelemetryContext }): Promise<LLMResponse> {
+    const signal = options?.signal
+    // A call cancelled before it starts does no work at all.
+    signal?.throwIfAborted()
+
+    const system = options?.system
+    const cachePoints = countCachePoints(messages, system)
+    if (cachePoints > MAX_CACHE_POINTS) {
+      throw new Error(
+        `Too many cache points for Anthropic: ${cachePoints}. At most ${MAX_CACHE_POINTS} are allowed per request (system and messages together).`
+      )
+    }
     const translatedMessages = translateMessages(messages)
+    const translatedSystem = system !== undefined ? translateSystem(system) : undefined
     const tools = options?.tools
     const tc = options?.telemetry
     const callId = randomUUID()
 
     if (!this.contextWindowFetched) {
+      // Not given the signal: the lookup swallows its errors and runs once, so an abort here
+      // would leave the context window unknown for the life of this instance.
       await this.fetchContextWindow()
     }
+    // Checked again so a signal that aborted during the lookup still ends before "llm.request".
+    signal?.throwIfAborted()
 
     const translatedTools = tools !== undefined ? translateTools(tools) : undefined
     const captureIO = this.options?.captureIO === true
@@ -238,38 +293,50 @@ export class Claude implements LLM, ObserverAware {
       callId,
       ...(captureIO ? { messages } : {}),
       ...(captureIO && tools !== undefined ? { tools } : {}),
+      ...(captureIO && system !== undefined ? { system } : {}),
     }
     tc?.observer.onEvent?.(tc.stepContext, 'llm.request', requestEvent)
 
     let result: LLMResponse
     let event: LLMUsageEvent
     try {
-      const request = () => this.client.messages.create({
+      const params = {
         model: this.model,
         messages: translatedMessages,
+        ...(translatedSystem !== undefined ? { system: translatedSystem } : {}),
         max_tokens: this.options?.maxTokens ?? 4096,
         ...(this.options?.temperature !== undefined ? { temperature: this.options.temperature } : {}),
         ...(this.options?.topP !== undefined ? { top_p: this.options.topP } : {}),
         ...(this.options?.thinking !== undefined ? { thinking: { type: this.options.thinking.type, budget_tokens: this.options.thinking.budgetTokens } } : {}),
         ...(translatedTools !== undefined ? { tools: translatedTools } : {}),
-      })
+        ...(this.options?.autoCache === true ? { cache_control: EPHEMERAL } : {}),
+      }
+      const request = () => signal !== undefined
+        ? this.client.messages.create(params, { signal })
+        : this.client.messages.create(params)
       // The provider call runs inside the chat span's scope, so HTTP instrumentation nests under it.
       const response = tc !== undefined ? await tc.within('llm.request', { callId }, request) : await request()
 
       const normalized = normalizeResponse(response)
       const contextWindowSize = this.contextWindowSize
 
+      // Anthropic's input_tokens counts only the uncached part; the cache counts are null when unused.
+      const cacheReadTokens = response.usage.cache_read_input_tokens ?? 0
+      const cacheWriteTokens = response.usage.cache_creation_input_tokens ?? 0
+
       result = {
         ...normalized,
         usage: {
-          inputTokens: response.usage.input_tokens,
+          inputTokens: response.usage.input_tokens + cacheReadTokens + cacheWriteTokens,
           outputTokens: response.usage.output_tokens,
+          cacheReadTokens,
+          cacheWriteTokens,
           ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
         },
       }
 
       event = {
-        tokens:     { input: response.usage.input_tokens, output: response.usage.output_tokens },
+        tokens:     eventTokens(result.usage),
         modelId:    this.model,
         stopReason: result.stopReason,
         providerName: PROVIDER_NAME,
@@ -277,7 +344,9 @@ export class Claude implements LLM, ObserverAware {
         ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
         ...(captureIO ? { output: result } : {}),
       }
-    } catch (error) {
+    } catch (caught) {
+      // The SDK reports an abort with its own error and drops the reason; report the reason instead.
+      const error = signal?.aborted === true ? signal.reason : caught
       const errorEvent: LLMErrorEvent = { callId, modelId: requestEvent.modelId, providerName: PROVIDER_NAME, error }
       tc?.observer.onEvent?.(tc.stepContext, 'llm.error', errorEvent)
       throw error

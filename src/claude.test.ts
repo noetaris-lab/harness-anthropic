@@ -601,7 +601,7 @@ describe('Claude', () => {
           expect.anything(),
           'llm.response',
           expect.objectContaining({
-            tokens: { input: 20, output: 15 },
+            tokens: { input: 20, output: 15, cacheRead: 0, cacheWrite: 0 },
             modelId: 'claude-3-5-haiku-20241022',
             stopReason: 'end',
             providerName: 'anthropic',

@@ -18,7 +18,7 @@ Peer dependencies:
 pnpm add @noetaris/harness @noetaris/harness-types
 ```
 
-Requires Node.js ≥ 22 and `@noetaris/harness` 0.7.0 or later (the provider request runs inside `TelemetryContext.within`).
+Requires Node.js ≥ 22, `@noetaris/harness` 0.7.0 or later (the provider request runs inside `TelemetryContext.within`), and `@noetaris/harness-types` 0.9.0 or later.
 
 ## Usage
 
@@ -47,12 +47,13 @@ new Claude(model: string, options?: ClaudeOptions)
 
 Implements `LLM` and `ObserverAware`. `ClaudeOptions` accepts `apiKey` and the
 generation parameters `temperature`, `maxTokens` (default `4096`), `topP`, and
-`thinking` (extended-thinking budget for supported models), and `captureIO` (below).
+`thinking` (extended-thinking budget for supported models), `captureIO` (below), and
+`autoCache` (see [Prompt caching](#prompt-caching)).
 
-- **`invoke(messages, options?)`** — translates harness `Message[]` and `Tool[]` to Anthropic SDK format, calls `client.messages.create()`, and maps the response back to an `LLMResponse` (including a required `usage: { inputTokens, outputTokens, contextWindowSize? }` field).
-- **`withTelemetry(telemetry)`** — returns a per-call-scoped view of the adapter (an `LLM`). The harness calls it once per step, and once per branch, and installs the result as `ctx.llm`, so telemetry travels with each call — concurrent fork branches that share one instance are attributed to their own branch, with no shared field to race on. Callers outside `agent.run()` can instead pass `telemetry` on `invoke`'s options. Each `invoke` emits an `"llm.request"` event (`{ modelId, providerName: 'anthropic', callId }`) before the call and an `"llm.response"` event (`{ tokens: { input, output }, modelId, stopReason, providerName, contextWindowSize?, callId }`) after it. If the call throws after `"llm.request"`, an `"llm.error"` event (`{ modelId, providerName, callId, error }`, with the thrown value) is emitted instead of `"llm.response"`, and the error then propagates unchanged. Each `"llm.request"` is followed by exactly one of the two, with the same `callId`, so an observer can pair them.
+- **`invoke(messages, options?)`** — `options` is `{ tools?, signal?, system? }` ([`InvokeOptions`](https://github.com/noetaris-lab/harness-types#types)). Translates harness `Message[]` and `Tool[]` to Anthropic SDK format, calls `client.messages.create()`, and maps the response back to an `LLMResponse` (including a required `usage: { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, contextWindowSize? }` field; `inputTokens` is the total, see [Prompt caching](#prompt-caching)).
+- **`withTelemetry(telemetry)`** — returns a per-call-scoped view of the adapter (an `LLM`). The harness calls it once per step, and once per branch, and installs the result as `ctx.llm`, so telemetry travels with each call — concurrent fork branches that share one instance are attributed to their own branch, with no shared field to race on. Callers outside `agent.run()` can instead pass `telemetry` on `invoke`'s options. Each `invoke` emits an `"llm.request"` event (`{ modelId, providerName: 'anthropic', callId }`) before the call and an `"llm.response"` event (`{ tokens: { input, output, cacheRead, cacheWrite }, modelId, stopReason, providerName, contextWindowSize?, callId }`) after it. If the call throws after `"llm.request"`, an `"llm.error"` event (`{ modelId, providerName, callId, error }`, with the thrown value) is emitted instead of `"llm.response"`, and the error then propagates unchanged. Each `"llm.request"` is followed by exactly one of the two, with the same `callId`, so an observer can pair them.
 - **Request scope** — inside `agent.run()`, the provider request (`client.messages.create()`) runs inside `tc.within('llm.request', { callId })`, the scope of the `"llm.request"` event. With the OTel observer and its GenAI extension ([`@noetaris/harness-otel-genai`](https://github.com/noetaris-lab/harness-otel-genai)) the `chat` span is the active span there, so auto-instrumented HTTP calls nest under it. The one-time context-window lookup runs before the request, outside that scope. A provider error emits `"llm.error"` instead of `"llm.response"` and propagates unchanged.
-- **`captureIO`** (default `false`) — with `true`, `"llm.request"` also carries `messages` and `tools` (the harness `messages` and `tools` passed to `invoke`, not the translated provider payload; `tools` only when you passed some) and `"llm.response"` carries `output`, the `LLMResponse` returned to you. They may contain sensitive data. The GenAI extension records them only when its `captureInputs` / `captureOutputs` option is on as well — see [Content capture](https://github.com/noetaris-lab/harness-otel-genai#content-capture).
+- **`captureIO`** (default `false`) — with `true`, `"llm.request"` also carries `messages`, `tools` and `system` (the harness values passed to `invoke`, not the translated provider payload; `tools` and `system` only when you passed them) and `"llm.response"` carries `output`, the `LLMResponse` returned to you. They may contain sensitive data. The GenAI extension records them only when its `captureInputs` / `captureOutputs` option is on as well — see [Content capture](https://github.com/noetaris-lab/harness-otel-genai#content-capture).
 
 ### Image input
 
@@ -87,11 +88,88 @@ const response = await llm.invoke([
 - The adapter does not check that the model can read images. The provider decides.
 - Images kept in session state are stored again on every run. See [Large media in session state](https://github.com/noetaris-lab/harness/blob/main/LIMITATIONS.md).
 
+### System prompt
+
+Pass `system` to `invoke`. The adapter sends it as Anthropic's `system` parameter:
+
+```ts
+await llm.invoke(messages, { system: 'You are a careful code reviewer.' })
+
+await llm.invoke(messages, {
+  system: [
+    { type: 'text', text: styleGuide, cachePoint: true },
+    { type: 'text', text: 'Review the diff below.' },
+  ],
+})
+```
+
+- A string is sent as a string. Text blocks are sent as Anthropic text blocks, in order; a block with `cachePoint: true` gets `cache_control` (see [Prompt caching](#prompt-caching)).
+- No `system` option: the request has no `system` parameter. An empty string or empty array is sent as given.
+- The meaning of the option is in the [`types` README](https://github.com/noetaris-lab/harness-types#system-prompt).
+
+### Prompt caching
+
+Anthropic caches only where the request says so. Two ways to say it:
+
+**`cachePoint` on a block.** A text or image block with `cachePoint: true`, in the `system` option or in a user message, is sent with `cache_control: { type: 'ephemeral' }`. Anthropic caches the request up to and including that block (system first, then messages). The cache lives for Anthropic's default time (5 minutes); the TTL is not configurable.
+
+```ts
+await llm.invoke([
+  { role: 'user', content: [
+    { type: 'text', text: contract, cachePoint: true },
+    { type: 'text', text: 'List the termination clauses.' },
+  ] },
+])
+```
+
+- **At most 4 points per request**, system and messages together. With more, `invoke` throws before any request is sent and no `"llm.request"` event is emitted:
+  `Error: Too many cache points for Anthropic: 5. At most 4 are allowed per request (system and messages together).`
+- Tool results (`role: 'tool'`) cannot be marked.
+
+**`autoCache`.** `new Claude(model, { autoCache: true })` sends a top-level `cache_control: { type: 'ephemeral' }` on every request. Anthropic then caches up to the last cacheable block, so a chat caches its whole conversation each turn without marking anything. The adapter does not count it toward the 4-point limit, but Anthropic may: if a request with `autoCache` and 4 points is rejected, use 3 points.
+
+**Usage.** `usage.cacheReadTokens` and `usage.cacheWriteTokens` are always present (`0` when nothing was read or written). Both are parts of `inputTokens`. The `"llm.response"` event carries the same numbers as `tokens.cacheRead` / `tokens.cacheWrite`. The price formula is in the [`types` README](https://github.com/noetaris-lab/harness-types#prompt-caching).
+
+> **Behaviour change.** `inputTokens` is now the **total** input: Anthropic's `input_tokens` (the uncached part) plus `cache_read_input_tokens` plus `cache_creation_input_tokens`. Calls that use no cache report the same number as before. Calls that read or write the cache now report a larger number than before, and it can be compared with `contextWindowSize`.
+
+### Cancelling a call
+
+Pass an `AbortSignal` as `signal`. The adapter hands it to the Anthropic SDK, which closes the HTTP request when it aborts:
+
+```ts
+await llm.invoke(messages, { signal: AbortSignal.timeout(30_000) })
+
+// inside a step: let run.stop() cut the call
+await ctx.llm.invoke(state.messages, { signal: ctx.signal })
+```
+
+- `invoke` rejects with `signal.reason` (an `AbortError` or `TimeoutError` `DOMException` for the default reasons), not with the SDK's `APIUserAbortError`.
+- Already aborted when `invoke` is called: it rejects at once, with no event and no request.
+- Aborted after `"llm.request"`: `"llm.error"` is emitted with `error: signal.reason`, then `invoke` rejects with it.
+- The one-time context-window lookup on the first call is not cancelled; if the signal aborts during it, `invoke` rejects right after it, with no event.
+- Aborting frees the caller and closes the connection. It does not guarantee that Anthropic stops billing for the request.
+
+The full rules are in the [`types` README](https://github.com/noetaris-lab/harness-types#cancelling-a-call).
+
 ### `MockClaude`
 
 A deterministic test double for use in tests and demos without a real API key.
 
-`new MockClaude(responses?, { captureIO })` — with `captureIO: true`, `"llm.request"` carries the `messages` and `tools` passed to `invoke` as given (the mock does no translation) and `"llm.response"` carries the returned response as `output`. Like the adapter, it answers inside `tc.within('llm.request', { callId })`. When its queue is empty it emits `"llm.error"` with the empty-queue error, then throws it.
+`new MockClaude(responses?, { captureIO, latencyMs })`:
+
+- **`captureIO: true`** — `"llm.request"` carries the `messages`, `tools` and `system` passed to `invoke` as given (the mock does no translation) and `"llm.response"` carries the returned response as `output`.
+- **`latencyMs`** — waits that long before answering. The wait listens to the call's `signal`, so a test can cut a slow call with `AbortSignal.timeout()` or `ctx.signal`.
+- **Abort** behaves as in the adapter: already aborted → rejects with `signal.reason` and emits nothing; aborted while waiting → `"llm.error"` with `signal.reason`, then rejects with it.
+- **`"llm.response"` `tokens`** are the `usage` of the returned response (`cacheRead` / `cacheWrite` only when that usage has them).
+- **`lastMessages` and `lastOptions`** hold the messages and the options (`tools`, `signal`, `system`; not `telemetry`) of the last call. Both are set when the call starts, so they are there even when it fails:
+
+```ts
+const llm = new MockClaude(response, { latencyMs: 5_000 })
+// ... run a step that calls ctx.llm.invoke(messages, { signal: ctx.signal })
+expect(llm.lastOptions.signal).toBeDefined()
+```
+
+Like the adapter, it answers inside `tc.within('llm.request', { callId })`. When its queue is empty it emits `"llm.error"` with the empty-queue error, then throws it.
 
 ## Related Packages
 
