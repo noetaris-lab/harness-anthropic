@@ -514,6 +514,18 @@ describe('MockClaude — call controls', () => {
     expect(mock.lastOptions).toEqual({})
   })
 
+  it('puts system on llm.request only with captureIO', async () => {
+    const system: TextBlock[] = [{ type: 'text', text: 'rules' }]
+    const on = recordingObserver()
+    const off = recordingObserver()
+
+    await new MockClaude(plain, { captureIO: true }).invoke([], { system, telemetry: telemetryFor(on.observer) })
+    await new MockClaude(plain).invoke([], { system, telemetry: telemetryFor(off.observer) })
+
+    expect(on.request().system).toBe(system)
+    expect('system' in off.request()).toBe(false)
+  })
+
   it('records lastMessages and lastOptions even when the call fails', async () => {
     const messages: Message[] = [{ role: 'user', content: 'hi' }]
     const signal = new AbortController().signal
