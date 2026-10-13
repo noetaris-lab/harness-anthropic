@@ -327,13 +327,30 @@ describe('Claude — cache points and autoCache', () => {
     expect(mockCreate.mock.calls[1]![0]).not.toHaveProperty('cache_control')
   })
 
-  it('autoCache does not count toward the 4-point limit', async () => {
+  it('autoCache counts as one of the 4 cache slots: 3 explicit points are sent', async () => {
     const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k', autoCache: true })
 
-    await claude.invoke([{ role: 'user', content: [marked('1'), marked('2'), marked('3')] }], { system: [marked('s1')] })
+    await claude.invoke([{ role: 'user', content: [marked('1'), marked('2')] }], { system: [marked('s1')] })
 
     expect(mockCreate).toHaveBeenCalledOnce()
-    expect(countMarks(params().messages) + countMarks(params().system)).toBe(4)
+    expect(countMarks(params().messages) + countMarks(params().system)).toBe(3)
+    expect(params().cache_control).toEqual(ephemeral)
+  })
+
+  it('throws before any event when autoCache is on and 4 cache points are marked', async () => {
+    const rec = recordingObserver()
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k', autoCache: true })
+
+    const error = await claude.invoke(
+      [{ role: 'user', content: [marked('1'), marked('2'), marked('3')] }],
+      { system: [marked('s1')], telemetry: telemetryFor(rec.observer) },
+    ).catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toBe('Too many cache points for Anthropic: 4 and autoCache. At most 4 are allowed per request, and autoCache uses one of them.')
+    expect(rec.events).toEqual([])
+    expect(mockCreate).not.toHaveBeenCalled()
+    expect(mockRetrieve).not.toHaveBeenCalled()
   })
 
 })

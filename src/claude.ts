@@ -43,9 +43,9 @@ export interface ClaudeOptions {
   captureIO?: boolean
   /**
    * Send a top-level `cache_control: { type: 'ephemeral' }` on every request, so Anthropic caches
-   * the request up to its last cacheable block without any `cachePoint`. It may use one of
-   * Anthropic's 4 cache slots; the adapter counts only explicit `cachePoint`s toward that limit.
-   * Default: `false`.
+   * the request up to its last cacheable block without any `cachePoint`. It uses one of
+   * Anthropic's 4 cache slots, so with it on at most 3 `cachePoint`s are allowed; more throw before
+   * `"llm.request"`. Default: `false`.
    */
   autoCache?: boolean
 }
@@ -266,9 +266,12 @@ export class Claude implements LLM, ObserverAware {
 
     const system = options?.system
     const cachePoints = countCachePoints(messages, system)
-    if (cachePoints > MAX_CACHE_POINTS) {
-      throw new Error(
-        `Too many cache points for Anthropic: ${cachePoints}. At most ${MAX_CACHE_POINTS} are allowed per request (system and messages together).`
+    // Anthropic counts the top-level autoCache marker as one of its cache slots.
+    const autoCache = this.options?.autoCache === true
+    if (cachePoints + (autoCache ? 1 : 0) > MAX_CACHE_POINTS) {
+      throw new Error(autoCache
+        ? `Too many cache points for Anthropic: ${cachePoints} and autoCache. At most ${MAX_CACHE_POINTS} are allowed per request, and autoCache uses one of them.`
+        : `Too many cache points for Anthropic: ${cachePoints}. At most ${MAX_CACHE_POINTS} are allowed per request (system and messages together).`
       )
     }
     const translatedMessages = translateMessages(messages)
@@ -309,7 +312,7 @@ export class Claude implements LLM, ObserverAware {
         ...(this.options?.topP !== undefined ? { top_p: this.options.topP } : {}),
         ...(this.options?.thinking !== undefined ? { thinking: { type: this.options.thinking.type, budget_tokens: this.options.thinking.budgetTokens } } : {}),
         ...(translatedTools !== undefined ? { tools: translatedTools } : {}),
-        ...(this.options?.autoCache === true ? { cache_control: EPHEMERAL } : {}),
+        ...(autoCache ? { cache_control: EPHEMERAL } : {}),
       }
       const request = () => signal !== undefined
         ? this.client.messages.create(params, { signal })

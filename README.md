@@ -126,7 +126,9 @@ await llm.invoke([
   `Error: Too many cache points for Anthropic: 5. At most 4 are allowed per request (system and messages together).`
 - Tool results (`role: 'tool'`) cannot be marked.
 
-**`autoCache`.** `new Claude(model, { autoCache: true })` sends a top-level `cache_control: { type: 'ephemeral' }` on every request. Anthropic then caches up to the last cacheable block, so a chat caches its whole conversation each turn without marking anything. The adapter does not count it toward the 4-point limit, but Anthropic may: if a request with `autoCache` and 4 points is rejected, use 3 points.
+**`autoCache`.** `new Claude(model, { autoCache: true })` sends a top-level `cache_control: { type: 'ephemeral' }` on every request. Anthropic then caches up to the last cacheable block, so a chat caches its whole conversation each turn without marking anything. It uses one of Anthropic's 4 cache slots, so with `autoCache` on you can mark at most 3 blocks with `cachePoint`. With more, `invoke` throws before any request is sent and no `"llm.request"` event is emitted:
+  `Error: Too many cache points for Anthropic: 4 and autoCache. At most 4 are allowed per request, and autoCache uses one of them.`
+  (Anthropic itself rejects `autoCache` plus 4 marked blocks with HTTP 400, "A maximum of 4 blocks with cache_control may be provided. Found 5."; checked live on 2026-10-13.)
 
 **Usage.** `usage.cacheReadTokens` and `usage.cacheWriteTokens` are always present (`0` when nothing was read or written). Both are parts of `inputTokens`. The `"llm.response"` event carries the same numbers as `tokens.cacheRead` / `tokens.cacheWrite`. The price formula is in the [`types` README](https://github.com/noetaris-lab/harness-types#prompt-caching).
 
