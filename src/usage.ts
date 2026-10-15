@@ -7,5 +7,6 @@ export function eventTokens(usage: LLMResponse['usage']): LLMUsageEvent['tokens'
     output: usage.outputTokens,
     ...(usage.cacheReadTokens !== undefined ? { cacheRead: usage.cacheReadTokens } : {}),
     ...(usage.cacheWriteTokens !== undefined ? { cacheWrite: usage.cacheWriteTokens } : {}),
+    ...(usage.cacheWriteTokensByTtl !== undefined ? { cacheWriteByTtl: usage.cacheWriteTokensByTtl } : {}),
   }
 }

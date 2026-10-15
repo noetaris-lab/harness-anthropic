@@ -14,6 +14,7 @@ vi.mock('@anthropic-ai/sdk', () => {
 })
 
 import { Claude } from './claude.js'
+import type { ClaudeOptions } from './claude.js'
 import { MockClaude, MockClaudeEmptyQueueError } from './mock-claude.js'
 
 // Stands in for the SDK's APIUserAbortError, which drops the signal's reason.
@@ -237,6 +238,54 @@ describe('Claude — usage and cache counts', () => {
     expect(rec.response().tokens).toEqual({ input: 10, output: 5, cacheRead: 0, cacheWrite: 0 })
   })
 
+  it('splits cache writes by TTL from cache_creation, on usage and on the event', async () => {
+    mockRetrieve.mockRejectedValue(new Error('no lookup'))
+    mockCreate.mockResolvedValue({
+      ...endTurn,
+      usage: {
+        input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 248,
+        cache_creation: { ephemeral_5m_input_tokens: 148, ephemeral_1h_input_tokens: 100 },
+      },
+    })
+    const rec = recordingObserver()
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k' })
+
+    const result = await claude.invoke([{ role: 'user', content: 'hi' }], { telemetry: telemetryFor(rec.observer) })
+
+    expect(result.usage.cacheWriteTokens).toBe(248)
+    expect(result.usage.cacheWriteTokensByTtl).toEqual({ '5m': 148, '1h': 100 })
+    expect(rec.response().tokens).toEqual({ input: 258, output: 5, cacheRead: 0, cacheWrite: 248, cacheWriteByTtl: { '5m': 148, '1h': 100 } })
+  })
+
+  it('leaves the TTL split out when cache_creation is null', async () => {
+    mockCreate.mockResolvedValue({
+      ...endTurn,
+      usage: { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_creation: null },
+    })
+    const rec = recordingObserver()
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k' })
+
+    const result = await claude.invoke([{ role: 'user', content: 'hi' }], { telemetry: telemetryFor(rec.observer) })
+
+    expect(result.usage).not.toHaveProperty('cacheWriteTokensByTtl')
+    expect(rec.response().tokens).not.toHaveProperty('cacheWriteByTtl')
+  })
+
+  it('keeps both TTL keys when both counts are 0', async () => {
+    mockCreate.mockResolvedValue({
+      ...endTurn,
+      usage: {
+        input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0,
+        cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 },
+      },
+    })
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k' })
+
+    const result = await claude.invoke([{ role: 'user', content: 'hi' }])
+
+    expect(result.usage.cacheWriteTokensByTtl).toEqual({ '5m': 0, '1h': 0 })
+  })
+
 })
 
 describe('Claude — cache points and autoCache', () => {
@@ -355,6 +404,163 @@ describe('Claude — cache points and autoCache', () => {
 
 })
 
+describe('Claude — cache TTL', () => {
+
+  const ephemeral = { type: 'ephemeral' }
+  const oneHour = { type: 'ephemeral', ttl: '1h' }
+  const marked = (text: string): TextBlock => ({ type: 'text', text, cachePoint: true })
+  const plainBlock = (text: string): TextBlock => ({ type: 'text', text })
+  const mixed = { autoCache: true, cacheTtl: { points: '1h', auto: '5m' } } as const
+  const lastBlockError = "Cache point on the last block conflicts with autoCache for Anthropic: the cache point's TTL is '1h' and autoCache's is '5m', and Anthropic rejects a different TTL on the block autoCache marks. Move the cache point off the last block, or give cacheTtl.points and cacheTtl.auto the same value."
+  const autoTtlError = "Invalid cacheTtl for Anthropic: auto is '1h' but points is '5m'. A longer TTL must come before a shorter one, and the autoCache marker is always last. Set points to '1h', or auto to '5m'."
+  const sentMessages = () => params().messages as Array<{ content: string | Array<Record<string, unknown>> }>
+  const sentBlocks = (i: number) => sentMessages()[i]!.content as Array<Record<string, unknown>>
+  const sentSystem = () => params().system as Array<Record<string, unknown>>
+
+  it("'5m' sends markers without a ttl key", async () => {
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k', autoCache: true, cacheTtl: { points: '5m', auto: '5m' } })
+
+    await claude.invoke([{ role: 'user', content: [marked('a'), plainBlock('b')] }], { system: [marked('s')] })
+
+    expect(sentSystem()[0]!.cache_control).toStrictEqual(ephemeral)
+    expect(sentBlocks(0)[0]!.cache_control).toStrictEqual(ephemeral)
+    expect(params().cache_control).toStrictEqual(ephemeral)
+  })
+
+  it("points '1h' reaches system, text and image markers", async () => {
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k', cacheTtl: { points: '1h' } })
+
+    await claude.invoke([{ role: 'user', content: [
+      marked('a'),
+      { type: 'image', data: 'AAAA', mediaType: 'image/png', cachePoint: true },
+      plainBlock('b'),
+    ] }], { system: [marked('s')] })
+
+    expect(sentSystem()[0]!.cache_control).toEqual(oneHour)
+    expect(sentBlocks(0)[0]!.cache_control).toEqual(oneHour)
+    expect(sentBlocks(0)[1]!.cache_control).toEqual(oneHour)
+    expect(params()).not.toHaveProperty('cache_control')
+  })
+
+  it("auto '1h' reaches the top-level marker", async () => {
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k', autoCache: true, cacheTtl: { points: '1h', auto: '1h' } })
+
+    await claude.invoke([{ role: 'user', content: 'hi' }])
+
+    expect(params().cache_control).toEqual(oneHour)
+  })
+
+  it("auto '1h' without autoCache is ignored: no throw, no top-level marker", async () => {
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k', cacheTtl: { auto: '1h' } })
+
+    await claude.invoke([{ role: 'user', content: 'hi' }])
+
+    expect(params()).not.toHaveProperty('cache_control')
+  })
+
+  it("throws in the constructor when autoCache's TTL is longer than the points' TTL", () => {
+    expect(() => new Claude('claude-sonnet-4-6', { apiKey: 'k', autoCache: true, cacheTtl: { auto: '1h' } })).toThrow(new Error(autoTtlError))
+  })
+
+  it('treats a TTL outside the type as 5m in the checks and the payload', async () => {
+    // as: a JavaScript caller can pass any string; the type does not stop it
+    const fiveMin = { autoCache: true, cacheTtl: { points: '5min', auto: '1h' } } as unknown as ClaudeOptions
+    expect(() => new Claude('claude-sonnet-4-6', { apiKey: 'k', ...fiveMin })).toThrow(new Error(autoTtlError))
+
+    // as: same as above
+    const unknownTtl = { autoCache: true, cacheTtl: { points: 'x', auto: '5m' } } as unknown as ClaudeOptions
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k', ...unknownTtl })
+    await claude.invoke([{ role: 'user', content: [plainBlock('a'), marked('b')] }])
+
+    expect(sentBlocks(0)[1]!.cache_control).toStrictEqual(ephemeral)
+    expect(params().cache_control).toStrictEqual(ephemeral)
+  })
+
+  it('throws before any event when a cache point on the last block has a different TTL from autoCache', async () => {
+    const rec = recordingObserver()
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k', ...mixed })
+
+    const error = await claude.invoke(
+      [{ role: 'user', content: [plainBlock('a'), marked('b')] }],
+      { telemetry: telemetryFor(rec.observer) },
+    ).catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toBe(lastBlockError)
+    expect(rec.events).toEqual([])
+    expect(mockCreate).not.toHaveBeenCalled()
+    expect(mockRetrieve).not.toHaveBeenCalled()
+  })
+
+  it('throws when a tool result merged into the marked user turn leaves the marked block last', async () => {
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k', ...mixed })
+
+    await expect(claude.invoke([
+      { role: 'user', content: [marked('a')] },
+      { role: 'tool', toolCallId: 'tc-1', content: 'result' },
+    ])).rejects.toThrow(lastBlockError)
+    expect(mockCreate).not.toHaveBeenCalled()
+  })
+
+  it.each<[string, Message[], TextBlock[] | undefined]>([
+    ['the marked block is not last', [{ role: 'user', content: [marked('a'), plainBlock('b')] }], undefined],
+    ['the request ends with a tool result in its own user turn', [
+      { role: 'user', content: [marked('a')] },
+      { role: 'assistant', toolCalls: [{ id: 'tc-1', name: 'search', input: {} }] },
+      { role: 'tool', toolCallId: 'tc-1', content: 'result' },
+    ], undefined],
+    ['the last message is a string and an earlier one is marked', [
+      { role: 'user', content: [plainBlock('a'), marked('b')] },
+      { role: 'assistant', content: 'answer' },
+      { role: 'user', content: 'next question' },
+    ], undefined],
+    ['the last message is a string and the system is marked', [{ role: 'user', content: 'hi' }], [plainBlock('s1'), marked('s2')]],
+  ])('sends mixed TTLs when %s', async (_label, messages, system) => {
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k', ...mixed })
+
+    await claude.invoke(messages, system !== undefined ? { system } : {})
+
+    const blocks = [...(system !== undefined ? sentSystem() : []), ...sentMessages().flatMap(m => typeof m.content === 'string' ? [] : m.content)]
+    const marks = blocks.filter(b => 'cache_control' in b).map(b => b.cache_control)
+    expect(marks).toEqual([oneHour])
+    expect(params().cache_control).toStrictEqual(ephemeral)
+  })
+
+  it('throws when there are no messages and the last system block is marked', async () => {
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k', ...mixed })
+
+    await expect(claude.invoke([], { system: [plainBlock('s1'), marked('s2')] })).rejects.toThrow(lastBlockError)
+    expect(mockCreate).not.toHaveBeenCalled()
+  })
+
+  it('does not check when there are no messages and the system is a string', async () => {
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k', ...mixed })
+
+    await claude.invoke([], { system: 'be brief' })
+
+    expect(params().cache_control).toStrictEqual(ephemeral)
+  })
+
+  it('allows a cache point on the last block when both TTLs are the same', async () => {
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k', autoCache: true, cacheTtl: { points: '1h', auto: '1h' } })
+
+    await claude.invoke([{ role: 'user', content: [plainBlock('a'), marked('b')] }])
+
+    expect(sentBlocks(0)[1]!.cache_control).toEqual(oneHour)
+    expect(params().cache_control).toEqual(oneHour)
+  })
+
+  it('reports too many cache points before a last-block TTL conflict', async () => {
+    const claude = new Claude('claude-sonnet-4-6', { apiKey: 'k', ...mixed })
+
+    await expect(claude.invoke(
+      [{ role: 'user', content: [marked('1'), marked('2'), marked('3')] }],
+      { system: [marked('s1')] },
+    )).rejects.toThrow('Too many cache points for Anthropic: 4 and autoCache. At most 4 are allowed per request, and autoCache uses one of them.')
+  })
+
+})
+
 describe('Claude — system prompt', () => {
 
   it('sends a string system prompt as the system param', async () => {
@@ -429,6 +635,15 @@ describe('MockClaude — call controls', () => {
     expect(rec.response().tokens).toEqual({ input: 60, output: 5, cacheRead: 30, cacheWrite: 20 })
   })
 
+  it('llm.response tokens mirror the TTL split of the returned usage', async () => {
+    const rec = recordingObserver()
+    const mock = new MockClaude(response({ inputTokens: 60, outputTokens: 5, cacheWriteTokens: 3, cacheWriteTokensByTtl: { '5m': 1, '1h': 2 } }))
+
+    await mock.invoke([], { telemetry: telemetryFor(rec.observer) })
+
+    expect(rec.response().tokens).toHaveProperty('cacheWriteByTtl', { '5m': 1, '1h': 2 })
+  })
+
   it('llm.response tokens have no cache fields when the usage has none', async () => {
     const rec = recordingObserver()
     const mock = new MockClaude(plain)
@@ -436,6 +651,7 @@ describe('MockClaude — call controls', () => {
     await mock.invoke([], { telemetry: telemetryFor(rec.observer) })
 
     expect(rec.response().tokens).toEqual({ input: 7, output: 3 })
+    expect(rec.response().tokens).not.toHaveProperty('cacheWriteByTtl')
   })
 
   it('waits latencyMs before answering', async () => {

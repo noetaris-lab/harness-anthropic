@@ -43,23 +43,45 @@ export interface ClaudeOptions {
   captureIO?: boolean
   /**
    * Send a top-level `cache_control: { type: 'ephemeral' }` on every request, so Anthropic caches
-   * the request up to its last cacheable block without any `cachePoint`. It uses one of
-   * Anthropic's 4 cache slots, so with it on at most 3 `cachePoint`s are allowed; more throw before
-   * `"llm.request"`. Default: `false`.
+   * the request up to its last cacheable block without any `cachePoint`. Its TTL comes from
+   * `cacheTtl.auto`. It uses one of Anthropic's 4 cache slots, so with it on at most 3
+   * `cachePoint`s are allowed; more throw before `"llm.request"`. Default: `false`.
    */
   autoCache?: boolean
+  /**
+   * How long Anthropic keeps a cache entry: `points` for the `cachePoint` markers, `auto` for the
+   * `autoCache` marker. Each is `'5m'` (the default, sent with no `ttl` field) or `'1h'`. A 1-hour
+   * write costs more than a 5-minute one. `auto` is ignored when `autoCache` is off.
+   *
+   * A longer TTL must come before a shorter one, and the `autoCache` marker is always last, so:
+   * - `autoCache` with `points: '5m'` and `auto: '1h'` throws here, in the constructor;
+   * - with `autoCache` on and different TTLs, a `cachePoint` on the request's last block (the block
+   *   `autoCache` marks) throws in `invoke`, before `"llm.request"`.
+   */
+  cacheTtl?: { points?: '5m' | '1h'; auto?: '5m' | '1h' }
 }
+
+type CacheTtl = '5m' | '1h'
 
 /** Anthropic allows at most this many cache breakpoints per request. */
 const MAX_CACHE_POINTS = 4
 
 const EPHEMERAL = { type: 'ephemeral' } as const
 
+const EPHEMERAL_1H = { type: 'ephemeral', ttl: '1h' } as const
+
+type Marker = typeof EPHEMERAL | typeof EPHEMERAL_1H
+
+// '5m' is Anthropic's default, so it sends no ttl field
+function marker(ttl: CacheTtl): Marker {
+  return ttl === '1h' ? EPHEMERAL_1H : EPHEMERAL
+}
+
 const SUPPORTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'] as const
 
 type SupportedImageType = typeof SUPPORTED_IMAGE_TYPES[number]
 
-type CacheControl = { cache_control?: typeof EPHEMERAL }
+type CacheControl = { cache_control?: Marker }
 
 type AnthropicTextBlock = { type: 'text'; text: string } & CacheControl
 
@@ -83,32 +105,40 @@ function isSupportedImageType(mediaType: string): mediaType is SupportedImageTyp
 }
 
 // cachePoint: true becomes Anthropic's cache_control marker; an unmarked block gets no key
-function cacheControl(block: ContentBlock): CacheControl {
-  return block.cachePoint === true ? { cache_control: EPHEMERAL } : {}
+function cacheControl(block: ContentBlock, mark: Marker): CacheControl {
+  return block.cachePoint === true ? { cache_control: mark } : {}
 }
 
-function translateTextBlock(block: TextBlock): AnthropicTextBlock {
-  return { type: 'text', text: block.text, ...cacheControl(block) }
+function translateTextBlock(block: TextBlock, mark: Marker): AnthropicTextBlock {
+  return { type: 'text', text: block.text, ...cacheControl(block, mark) }
 }
 
 // string in, string out; a block array always maps to a NEW array so later merges never touch the caller's content
-function translateUserContent(content: string | ContentBlock[]): string | AnthropicContentBlock[] {
+function translateUserContent(content: string | ContentBlock[], mark: Marker): string | AnthropicContentBlock[] {
   if (typeof content === 'string') return content
 
   return content.map((block): AnthropicContentBlock => {
-    if (block.type === 'text') return translateTextBlock(block)
+    if (block.type === 'text') return translateTextBlock(block, mark)
 
     if (!isSupportedImageType(block.mediaType)) {
       throw new Error(
         `Unsupported image media type "${block.mediaType}" for Anthropic. Supported: ${SUPPORTED_IMAGE_TYPES.join(', ')}.`
       )
     }
-    return { type: 'image', source: { type: 'base64', media_type: block.mediaType, data: block.data }, ...cacheControl(block) }
+    return { type: 'image', source: { type: 'base64', media_type: block.mediaType, data: block.data }, ...cacheControl(block, mark) }
   })
 }
 
-function translateSystem(system: string | TextBlock[]): string | AnthropicTextBlock[] {
-  return typeof system === 'string' ? system : system.map(translateTextBlock)
+function translateSystem(system: string | TextBlock[], mark: Marker): string | AnthropicTextBlock[] {
+  return typeof system === 'string' ? system : system.map((block) => translateTextBlock(block, mark))
+}
+
+// Whether the block a top-level cache_control lands on (the last block of the request as sent)
+// already has a marker. A string has no block; the system counts only when there are no messages.
+function lastBlockMarked(messages: AnthropicMessage[], system: string | AnthropicTextBlock[] | undefined): boolean {
+  const content = messages.length > 0 ? messages[messages.length - 1]!.content : system
+  const last = Array.isArray(content) ? content[content.length - 1] : undefined
+  return last !== undefined && 'cache_control' in last && last.cache_control !== undefined
 }
 
 function countCachePoints(messages: Message[], system: string | TextBlock[] | undefined): number {
@@ -129,12 +159,12 @@ function insertToolResult(blocks: AnthropicContentBlock[], toolResult: Anthropic
   }
 }
 
-function translateMessages(messages: Message[]): AnthropicMessage[] {
+function translateMessages(messages: Message[], mark: Marker): AnthropicMessage[] {
   const result: AnthropicMessage[] = []
 
   for (const msg of messages) {
     if (msg.role === 'user') {
-      result.push({ role: 'user', content: translateUserContent(msg.content) })
+      result.push({ role: 'user', content: translateUserContent(msg.content, mark) })
     } else if (msg.role === 'assistant') {
       if (msg.toolCalls && msg.toolCalls.length > 0) {
         const blocks: AnthropicContentBlock[] = []
@@ -226,6 +256,8 @@ export class Claude implements LLM, ObserverAware {
   private readonly client: Anthropic
   private readonly model: string
   private readonly options: ClaudeOptions | undefined
+  private readonly pointsTtl: CacheTtl
+  private readonly autoTtl: CacheTtl
   private contextWindowSize: number | undefined = undefined
   private contextWindowFetched = false
 
@@ -234,6 +266,14 @@ export class Claude implements LLM, ObserverAware {
    * @param options - Optional configuration including API key and generation params.
    */
   constructor(model: string, options?: ClaudeOptions) {
+    // Anything other than '1h' is sent as the default, so the checks below see it as '5m' too.
+    this.pointsTtl = options?.cacheTtl?.points === '1h' ? '1h' : '5m'
+    this.autoTtl = options?.cacheTtl?.auto === '1h' ? '1h' : '5m'
+    if (options?.autoCache === true && this.pointsTtl === '5m' && this.autoTtl === '1h') {
+      throw new Error(
+        `Invalid cacheTtl for Anthropic: auto is '1h' but points is '5m'. A longer TTL must come before a shorter one, and the autoCache marker is always last. Set points to '1h', or auto to '5m'.`
+      )
+    }
     this.model = model
     this.options = options
     this.client = new Anthropic({ apiKey: options?.apiKey })
@@ -274,8 +314,15 @@ export class Claude implements LLM, ObserverAware {
         : `Too many cache points for Anthropic: ${cachePoints}. At most ${MAX_CACHE_POINTS} are allowed per request (system and messages together).`
       )
     }
-    const translatedMessages = translateMessages(messages)
-    const translatedSystem = system !== undefined ? translateSystem(system) : undefined
+    const pointsMarker = marker(this.pointsTtl)
+    const translatedMessages = translateMessages(messages, pointsMarker)
+    const translatedSystem = system !== undefined ? translateSystem(system, pointsMarker) : undefined
+    // Anthropic rejects a block marker whose TTL differs from the autoCache marker on the same block.
+    if (autoCache && this.pointsTtl !== this.autoTtl && lastBlockMarked(translatedMessages, translatedSystem)) {
+      throw new Error(
+        `Cache point on the last block conflicts with autoCache for Anthropic: the cache point's TTL is '${this.pointsTtl}' and autoCache's is '${this.autoTtl}', and Anthropic rejects a different TTL on the block autoCache marks. Move the cache point off the last block, or give cacheTtl.points and cacheTtl.auto the same value.`
+      )
+    }
     const tools = options?.tools
     const tc = options?.telemetry
     const callId = randomUUID()
@@ -312,7 +359,7 @@ export class Claude implements LLM, ObserverAware {
         ...(this.options?.topP !== undefined ? { top_p: this.options.topP } : {}),
         ...(this.options?.thinking !== undefined ? { thinking: { type: this.options.thinking.type, budget_tokens: this.options.thinking.budgetTokens } } : {}),
         ...(translatedTools !== undefined ? { tools: translatedTools } : {}),
-        ...(autoCache ? { cache_control: EPHEMERAL } : {}),
+        ...(autoCache ? { cache_control: marker(this.autoTtl) } : {}),
       }
       const request = () => signal !== undefined
         ? this.client.messages.create(params, { signal })
@@ -326,6 +373,7 @@ export class Claude implements LLM, ObserverAware {
       // Anthropic's input_tokens counts only the uncached part; the cache counts are null when unused.
       const cacheReadTokens = response.usage.cache_read_input_tokens ?? 0
       const cacheWriteTokens = response.usage.cache_creation_input_tokens ?? 0
+      const cacheCreation = response.usage.cache_creation
 
       result = {
         ...normalized,
@@ -334,6 +382,9 @@ export class Claude implements LLM, ObserverAware {
           outputTokens: response.usage.output_tokens,
           cacheReadTokens,
           cacheWriteTokens,
+          ...(cacheCreation != null
+            ? { cacheWriteTokensByTtl: { '5m': cacheCreation.ephemeral_5m_input_tokens, '1h': cacheCreation.ephemeral_1h_input_tokens } }
+            : {}),
           ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
         },
       }
