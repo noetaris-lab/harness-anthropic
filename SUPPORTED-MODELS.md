@@ -31,6 +31,9 @@ script (`scripts/model-spike.mjs` at the workspace root: `node scripts/model-spi
 Applies to every model: thinking blocks are not sent back in the tool loop, so the model loses its
 earlier reasoning (A2). Not an error.
 
+On Claude 5, thinking is on by default and counts toward `max_tokens`; the adapter's default of 4096
+can cut the answer off (A4).
+
 | Model ID | Status | Notes |
 |----------|--------|-------|
 | `claude-fable-5-2`, `claude-fable-5-1`, `claude-fable-5` | ⚠️ | Text, tools, `cachePoint` work. Thinking is always on and cannot be tuned: the `thinking` option gives 400, no `effort` (A1). Rejects `temperature` |
@@ -50,6 +53,9 @@ earlier reasoning (A2). Not an error.
 | A1 | `thinking` accepts only `{ type: 'enabled', budgetTokens }`, which gives 400 on Opus 4.7+ and Claude 5. Missing `adaptive`, `disabled`, `between_tools`, `display`, and `effort` (`output_config.effort`) | Opus 4.7+, all Claude 5 | harness-anthropic#3 |
 | A2 | Thinking blocks are dropped and not sent back in the tool loop. No error, but the model loses its reasoning: on `claude-opus-4-7` the second call's input was 908 tokens instead of 1079 | all models with thinking on | harness-anthropic#4 |
 | A3 | README and JSDoc examples use `claude-3-5-haiku-20241022`, which is retired | — | harness-anthropic#5 |
+| A4 | Default `maxTokens` is 4096, and thinking counts toward it. `claude-fable-5-2` with the default: `max_tokens` after 231 characters of text | Claude 5 | harness-anthropic#6 |
+| A5 | Unknown provider stop reasons (refusal, safety, content filter, malformed call) are reported as `'end'` | all | harness-types#13 |
+| A6 | No reasoning token count or reasoning text on `LLMResponse` | all | harness-types#14 |
 
 ## Sources
 
