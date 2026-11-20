@@ -2,13 +2,23 @@ import { randomUUID } from 'node:crypto'
 import type { LLM, Message, ContentBlock, TextBlock, Tool, ToolCall, LLMResponse, LLMUsageEvent, LLMRequestEvent, LLMErrorEvent, InvokeOptions } from '@noetaris/harness-types'
 import type { ObserverAware, TelemetryContext } from '@noetaris/harness'
 import Anthropic from '@anthropic-ai/sdk'
-import type { Tool as AnthropicSDKTool } from '@anthropic-ai/sdk/resources/messages/messages.js'
+import type { Tool as AnthropicSDKTool, OutputConfig, ThinkingConfigParam } from '@anthropic-ai/sdk/resources/messages/messages.js'
 import { eventTokens } from './usage.js'
 
 const PROVIDER_NAME = 'anthropic'
 
 // Above about 21,333 the SDK refuses a non-streaming request, so this stays below that.
 const DEFAULT_MAX_TOKENS = 16384
+
+/** The `thinking` option of {@link ClaudeOptions}. */
+export type ClaudeThinking =
+  | { type: 'enabled'; budgetTokens: number }
+  | { type: 'adaptive'; display?: 'summarized' | 'omitted' }
+  | { type: 'disabled' }
+  | { type: 'between_tools' }
+
+/** The `effort` option of {@link ClaudeOptions}. */
+export type ClaudeEffort = NonNullable<OutputConfig['effort']>
 
 /** Options for {@link Claude}. */
 export interface ClaudeOptions {
@@ -29,13 +39,21 @@ export interface ClaudeOptions {
    */
   topP?: number
   /**
-   * Extended thinking configuration for supported models.
-   * When present, enables extended thinking mode with the specified token budget.
+   * How the model thinks. Sent as-is; each model accepts only some types, and a type it does not
+   * accept gives a 400 error. When absent, the model default applies.
+   * - `enabled`: extended thinking with a token budget (`budgetTokens`). Claude 4.5 and 4.6 only.
+   * - `adaptive`: the model decides when and how much to think. Claude 4.6 and later.
+   *   `display` is `'summarized'` (thinking text is returned) or `'omitted'` (empty thinking text).
+   * - `disabled`: thinking off, on models that allow it.
+   * - `between_tools`: no up-front thinking; Claude Sonnet 5.5 only.
    */
-  thinking?: {
-    type: 'enabled'
-    budgetTokens: number
-  }
+  thinking?: ClaudeThinking
+  /**
+   * How much effort the model spends, sent as `output_config.effort`: `'low'`, `'medium'`,
+   * `'high'`, `'xhigh'`, or `'max'`. Not every model accepts every level.
+   * When absent, the provider default applies.
+   */
+  effort?: ClaudeEffort
   /**
    * Put the prompt (the `messages` and `tools` passed to `invoke`, not the translated
    * provider payload) on the `"llm.request"` event and the normalised response (`output`)
@@ -101,6 +119,20 @@ type AnthropicMessage = {
 
 // Use SDK's Tool type for the translated tools array passed to client.messages.create
 type AnthropicTool = AnthropicSDKTool
+
+function translateThinking(thinking: ClaudeThinking): ThinkingConfigParam {
+  switch (thinking.type) {
+    case 'enabled':
+      return { type: 'enabled', budget_tokens: thinking.budgetTokens }
+    case 'adaptive':
+      return thinking.display !== undefined ? { type: 'adaptive', display: thinking.display } : { type: 'adaptive' }
+    case 'disabled':
+      return { type: 'disabled' }
+    case 'between_tools':
+      // as: the API accepts between_tools, but the SDK's ThinkingConfigParam does not list it yet
+      return { type: 'between_tools' } as unknown as ThinkingConfigParam
+  }
+}
 
 function isSupportedImageType(mediaType: string): mediaType is SupportedImageType {
   // as: includes() on a readonly tuple of literals only accepts those literals; mediaType is any string
@@ -360,7 +392,8 @@ export class Claude implements LLM, ObserverAware {
         max_tokens: this.options?.maxTokens ?? DEFAULT_MAX_TOKENS,
         ...(this.options?.temperature !== undefined ? { temperature: this.options.temperature } : {}),
         ...(this.options?.topP !== undefined ? { top_p: this.options.topP } : {}),
-        ...(this.options?.thinking !== undefined ? { thinking: { type: this.options.thinking.type, budget_tokens: this.options.thinking.budgetTokens } } : {}),
+        ...(this.options?.thinking !== undefined ? { thinking: translateThinking(this.options.thinking) } : {}),
+        ...(this.options?.effort !== undefined ? { output_config: { effort: this.options.effort } } : {}),
         ...(translatedTools !== undefined ? { tools: translatedTools } : {}),
         ...(autoCache ? { cache_control: marker(this.autoTtl) } : {}),
       }

@@ -61,8 +61,20 @@ new Claude(model: string, options?: ClaudeOptions)
 
 Implements `LLM` and `ObserverAware`. `ClaudeOptions` accepts `apiKey` and the
 generation parameters `temperature`, `maxTokens` (default `16384`; thinking tokens count
-toward it), `topP`, and `thinking` (extended-thinking budget for supported models), `captureIO` (below),
+toward it), `topP`, `thinking` and `effort` (below), `captureIO` (below),
 `autoCache` and `cacheTtl` (see [Prompt caching](#prompt-caching)).
+
+`thinking` and `effort` are sent as-is. A model that does not accept a value returns a 400 error.
+
+| `thinking` | Models |
+|---|---|
+| `{ type: 'enabled', budgetTokens }` | Claude 4.5; Claude 4.6 (deprecated) |
+| `{ type: 'adaptive', display? }` | Claude 4.6 and later. `display` is `'summarized'` or `'omitted'` |
+| `{ type: 'disabled' }` | Claude 4.5 to Opus 4.8, Opus 5, Sonnet 5, Haiku 5.5 |
+| `{ type: 'between_tools' }` | Sonnet 5.5 only (no up-front thinking) |
+
+`effort` is sent as `output_config.effort` (`'low'`, `'medium'`, `'high'`, `'xhigh'` or `'max'`).
+Opus 4.7 and later and every Claude 5 model refuse `temperature` and `topP` with a 400 error.
 
 - **`invoke(messages, options?)`** — `options` is `{ tools?, signal?, system? }` ([`InvokeOptions`](https://github.com/noetaris-lab/harness-types#types)). Translates harness `Message[]` and `Tool[]` to Anthropic SDK format, calls `client.messages.create()`, and maps the response back to an `LLMResponse` (including a required `usage: { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWriteTokensByTtl?, contextWindowSize? }` field; `inputTokens` is the total, see [Prompt caching](#prompt-caching)).
 - **`withTelemetry(telemetry)`** — returns a per-call-scoped view of the adapter (an `LLM`). The harness calls it once per step, and once per branch, and installs the result as `ctx.llm`, so telemetry travels with each call — concurrent fork branches that share one instance are attributed to their own branch, with no shared field to race on. Callers outside `agent.run()` can instead pass `telemetry` on `invoke`'s options. Each `invoke` emits an `"llm.request"` event (`{ modelId, providerName: 'anthropic', callId }`) before the call and an `"llm.response"` event (`{ tokens: { input, output, cacheRead, cacheWrite, cacheWriteByTtl? }, modelId, stopReason, providerName, contextWindowSize?, callId }`) after it. If the call throws after `"llm.request"`, an `"llm.error"` event (`{ modelId, providerName, callId, error }`, with the thrown value) is emitted instead of `"llm.response"`, and the error then propagates unchanged. Each `"llm.request"` is followed by exactly one of the two, with the same `callId`, so an observer can pair them.

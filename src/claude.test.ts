@@ -475,6 +475,79 @@ describe('Claude', () => {
         expect(callArg.thinking).not.toHaveProperty('budgetTokens')
       })
 
+      it('sends adaptive thinking with display when thinking.type is adaptive', async () => {
+        // arrange
+        const claude = new Claude('claude-opus-5-5', { thinking: { type: 'adaptive', display: 'summarized' } })
+
+        // act
+        await claude.invoke([{ role: 'user', content: 'hi' }])
+
+        // assert
+        const callArg = mockCreate.mock.calls[0]?.[0]
+        expect(callArg.thinking).toStrictEqual({ type: 'adaptive', display: 'summarized' })
+      })
+
+      it('sends adaptive thinking without display when display is omitted', async () => {
+        // arrange
+        const claude = new Claude('claude-opus-5-5', { thinking: { type: 'adaptive' } })
+
+        // act
+        await claude.invoke([{ role: 'user', content: 'hi' }])
+
+        // assert
+        const callArg = mockCreate.mock.calls[0]?.[0]
+        expect(callArg.thinking).toStrictEqual({ type: 'adaptive' })
+      })
+
+      it('sends disabled thinking when thinking.type is disabled', async () => {
+        // arrange
+        const claude = new Claude('claude-haiku-5-5', { thinking: { type: 'disabled' } })
+
+        // act
+        await claude.invoke([{ role: 'user', content: 'hi' }])
+
+        // assert
+        const callArg = mockCreate.mock.calls[0]?.[0]
+        expect(callArg.thinking).toStrictEqual({ type: 'disabled' })
+      })
+
+      it('sends between_tools thinking with no other field when thinking.type is between_tools', async () => {
+        // arrange
+        const claude = new Claude('claude-sonnet-5-5', { thinking: { type: 'between_tools' } })
+
+        // act
+        await claude.invoke([{ role: 'user', content: 'hi' }])
+
+        // assert
+        const callArg = mockCreate.mock.calls[0]?.[0]
+        expect(callArg.thinking).toStrictEqual({ type: 'between_tools' })
+      })
+
+      it('sends enabled thinking with only type and budget_tokens', async () => {
+        // arrange
+        const claude = new Claude('claude-sonnet-4-5', { thinking: { type: 'enabled', budgetTokens: 1024 } })
+
+        // act
+        await claude.invoke([{ role: 'user', content: 'hi' }])
+
+        // assert
+        const callArg = mockCreate.mock.calls[0]?.[0]
+        expect(callArg.thinking).toStrictEqual({ type: 'enabled', budget_tokens: 1024 })
+      })
+
+      it('sends effort as output_config.effort when effort is set', async () => {
+        // arrange
+        const claude = new Claude('claude-opus-5-5', { effort: 'low' })
+
+        // act
+        await claude.invoke([{ role: 'user', content: 'hi' }])
+
+        // assert
+        const callArg = mockCreate.mock.calls[0]?.[0]
+        expect(callArg.output_config).toStrictEqual({ effort: 'low' })
+        expect(callArg).not.toHaveProperty('effort')
+      })
+
       it('sends all four generation params with correct provider-form field names when all options are set', async () => {
         // arrange
         const claude = new Claude('claude-3-5-haiku-20241022', {
@@ -548,6 +621,18 @@ describe('Claude', () => {
         // assert
         const callArg = mockCreate.mock.calls[0]?.[0]
         expect(callArg).not.toHaveProperty('thinking')
+      })
+
+      it('omits output_config from body when effort is omitted', async () => {
+        // arrange
+        const claude = new Claude('claude-3-5-haiku-20241022', {})
+
+        // act
+        await claude.invoke([{ role: 'user', content: 'hi' }])
+
+        // assert
+        const callArg = mockCreate.mock.calls[0]?.[0]
+        expect(callArg).not.toHaveProperty('output_config')
       })
 
     })
