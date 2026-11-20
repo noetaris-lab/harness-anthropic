@@ -248,7 +248,7 @@ function normalizeResponse(response: Anthropic.Message): Omit<LLMResponse, 'usag
  *
  * @example
  * ```ts
- * const llm = new Claude('claude-3-5-haiku-20241022')
+ * const llm = new Claude('claude-sonnet-4-6')
  * const response = await llm.invoke(messages)
  * ```
  */
@@ -262,7 +262,7 @@ export class Claude implements LLM, ObserverAware {
   private contextWindowFetched = false
 
   /**
-   * @param model - Anthropic model ID, e.g. `'claude-3-5-haiku-20241022'`.
+   * @param model - Anthropic model ID, e.g. `'claude-sonnet-4-6'`.
    * @param options - Optional configuration including API key and generation params.
    */
   constructor(model: string, options?: ClaudeOptions) {

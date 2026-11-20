@@ -28,7 +28,7 @@ import type { LLM, Message } from '@noetaris/harness-types'
 import { Claude } from '@noetaris/harness-anthropic'
 
 // The model ID is the required first argument; options are optional.
-const llm = new Claude('claude-3-5-haiku-20241022') // apiKey defaults to the ANTHROPIC_API_KEY env var
+const llm = new Claude('claude-sonnet-4-6') // apiKey defaults to the ANTHROPIC_API_KEY env var
 
 const h = createHarness<{ llm: LLM }>()({
   messages: field<Message[]>({ default: () => [], reduce: (a, b) => [...a, ...b] }),
@@ -79,7 +79,7 @@ A `user` message can carry images next to text. Pass blocks instead of a string:
 import { readFileSync } from 'node:fs'
 import { Claude } from '@noetaris/harness-anthropic'
 
-const llm = new Claude('claude-3-5-haiku-20241022')
+const llm = new Claude('claude-sonnet-4-6')
 
 const response = await llm.invoke([
   {

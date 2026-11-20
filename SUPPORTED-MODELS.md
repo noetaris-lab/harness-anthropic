@@ -44,7 +44,7 @@ can cut the answer off (A4).
 | `claude-opus-4-6`, `claude-sonnet-4-6` | ✅ | The `thinking` option works, with a deprecation warning (`adaptive` is preferred, A1) |
 | `claude-opus-4-5`, `claude-sonnet-4-5`, `claude-haiku-4-5` | ✅ | Aliases of dated IDs (`-20251101`, `-20250929`, `-20251001`) |
 | `claude-mythos-5-2`, `claude-mythos-5-1`, `claude-mythos-5` | — | Limited access; not on the test account. Expected to match Fable |
-| `claude-opus-4-1`, `claude-opus-4`, `claude-sonnet-4`, Claude 3.x | ❌ | Retired: 404. The README and JSDoc examples still use `claude-3-5-haiku-20241022` (A3) |
+| `claude-opus-4-1`, `claude-opus-4`, `claude-sonnet-4`, Claude 3.x | ❌ | Retired: 404 |
 
 ## Known gaps
 
@@ -52,7 +52,6 @@ can cut the answer off (A4).
 |----|-----|------------|------------|
 | A1 | `thinking` accepts only `{ type: 'enabled', budgetTokens }`, which gives 400 on Opus 4.7+ and Claude 5. Missing `adaptive`, `disabled`, `between_tools`, `display`, and `effort` (`output_config.effort`) | Opus 4.7+, all Claude 5 | harness-anthropic#3 |
 | A2 | Thinking blocks are dropped and not sent back in the tool loop. No error, but the model loses its reasoning: on `claude-opus-4-7` the second call's input was 908 tokens instead of 1079 | all models with thinking on | harness-anthropic#4 |
-| A3 | README and JSDoc examples use `claude-3-5-haiku-20241022`, which is retired | — | harness-anthropic#5 |
 | A4 | Default `maxTokens` is 4096, and thinking counts toward it. `claude-fable-5-2` with the default: `max_tokens` after 231 characters of text | Claude 5 | harness-anthropic#6 |
 | A5 | Unknown provider stop reasons (refusal, safety, content filter, malformed call) are reported as `'end'` | all | harness-types#13 |
 | A6 | No reasoning token count or reasoning text on `LLMResponse` | all | harness-types#14 |
