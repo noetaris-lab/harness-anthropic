@@ -635,6 +635,15 @@ describe('MockClaude — call controls', () => {
     expect(rec.response().tokens).toEqual({ input: 60, output: 5, cacheRead: 30, cacheWrite: 20 })
   })
 
+  it('llm.response tokens mirror the reasoning count of the returned usage', async () => {
+    const rec = recordingObserver()
+    const mock = new MockClaude(response({ inputTokens: 60, outputTokens: 40, reasoningTokens: 32 }))
+
+    await mock.invoke([], { telemetry: telemetryFor(rec.observer) })
+
+    expect(rec.response().tokens).toEqual({ input: 60, output: 40, reasoning: 32 })
+  })
+
   it('llm.response tokens mirror the TTL split of the returned usage', async () => {
     const rec = recordingObserver()
     const mock = new MockClaude(response({ inputTokens: 60, outputTokens: 5, cacheWriteTokens: 3, cacheWriteTokensByTtl: { '5m': 1, '1h': 2 } }))

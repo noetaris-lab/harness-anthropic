@@ -43,7 +43,8 @@ export interface ClaudeOptions {
    * accept gives a 400 error. When absent, the model default applies.
    * - `enabled`: extended thinking with a token budget (`budgetTokens`). Claude 4.5 and 4.6 only.
    * - `adaptive`: the model decides when and how much to think. Claude 4.6 and later.
-   *   `display` is `'summarized'` (thinking text is returned) or `'omitted'` (empty thinking text).
+   *   `display` is `'summarized'` (thinking text is returned as `LLMResponse.reasoning`) or
+   *   `'omitted'` (empty thinking text, so no `reasoning`).
    * - `disabled`: thinking off, on models that allow it.
    * - `between_tools`: no up-front thinking; Claude Sonnet 5.5 only.
    */
@@ -259,11 +260,14 @@ function mapStopReason(stopReason: string | null): LLMResponse['stopReason'] {
 
 function normalizeResponse(response: Anthropic.Message): Omit<LLMResponse, 'usage'> {
   let text = ''
+  let reasoning = ''
   const toolCalls: ToolCall[] = []
 
   for (const block of response.content) {
     if (block.type === 'text') {
       text += block.text
+    } else if (block.type === 'thinking') {
+      reasoning += block.thinking
     } else if (block.type === 'tool_use') {
       toolCalls.push({ id: block.id, name: block.name, input: block.input })
     }
@@ -271,6 +275,8 @@ function normalizeResponse(response: Anthropic.Message): Omit<LLMResponse, 'usag
 
   return {
     text,
+    // Empty with display 'omitted'; redacted_thinking blocks carry no readable text.
+    ...(reasoning !== '' ? { reasoning } : {}),
     toolCalls,
     stopReason: mapStopReason(response.stop_reason),
     ...(response.stop_reason != null ? { providerStopReason: response.stop_reason } : {}),
@@ -418,6 +424,7 @@ export class Claude implements LLM, ObserverAware {
         ...normalized,
         usage: {
           inputTokens: response.usage.input_tokens + cacheReadTokens + cacheWriteTokens,
+          // Thinking tokens are inside output_tokens; Anthropic reports no separate count.
           outputTokens: response.usage.output_tokens,
           cacheReadTokens,
           cacheWriteTokens,

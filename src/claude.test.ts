@@ -230,6 +230,46 @@ describe('Claude', () => {
       expect(result).not.toHaveProperty('providerStopReason')
     })
 
+    it('returns the text of thinking blocks as reasoning, apart from text', async () => {
+      mockCreate.mockResolvedValue({
+        content: [
+          { type: 'thinking', thinking: 'The user wants a sum. ', signature: 'sig-1' },
+          { type: 'redacted_thinking', data: 'opaque' },
+          { type: 'thinking', thinking: 'Two plus two is four.', signature: 'sig-2' },
+          { type: 'text', text: '4' },
+        ],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 10, output_tokens: 60 },
+      })
+
+      const result = await new Claude('claude-sonnet-4-6', { apiKey: 'test-key' }).invoke([{ role: 'user', content: '2+2?' }])
+
+      expect(result.reasoning).toBe('The user wants a sum. Two plus two is four.')
+      expect(result.text).toBe('4')
+    })
+
+    it('sets no reasoning when thinking text is empty, as with display omitted', async () => {
+      mockCreate.mockResolvedValue({
+        content: [
+          { type: 'thinking', thinking: '', signature: 'sig-1' },
+          { type: 'text', text: '4' },
+        ],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 10, output_tokens: 60 },
+      })
+
+      const result = await new Claude('claude-sonnet-4-6', { apiKey: 'test-key' }).invoke([{ role: 'user', content: '2+2?' }])
+
+      expect(result).not.toHaveProperty('reasoning')
+    })
+
+    it('sets no reasoning and no reasoningTokens when the response has no thinking', async () => {
+      const result = await new Claude('claude-sonnet-4-6', { apiKey: 'test-key' }).invoke([{ role: 'user', content: 'hi' }])
+
+      expect(result).not.toHaveProperty('reasoning')
+      expect(result.usage).not.toHaveProperty('reasoningTokens')
+    })
+
   })
 
   // Group 3 (Observer Integration) moved to telemetry.test.ts — the old bindObserver/
