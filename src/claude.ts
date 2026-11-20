@@ -28,6 +28,12 @@ export interface ClaudeOptions {
   /** Anthropic API key. Defaults to the `ANTHROPIC_API_KEY` environment variable. */
   apiKey?: string
   /**
+   * How many times the Anthropic SDK retries a failed request (connection errors, 408, 409, 429
+   * and 5xx), passed to the SDK client as `maxRetries`. `0` turns retries off, for a caller that
+   * owns its own retry policy. When absent, the SDK default applies (2 retries).
+   */
+  maxRetries?: number
+  /**
    * Sampling temperature in [0, 1]. Higher values produce more varied output.
    * When absent, the provider default applies.
    */
@@ -373,7 +379,10 @@ export class Claude implements LLM, ObserverAware {
     }
     this.model = model
     this.options = options
-    this.client = new Anthropic({ apiKey: options?.apiKey })
+    this.client = new Anthropic({
+      apiKey: options?.apiKey,
+      ...(options?.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
+    })
   }
 
   private async fetchContextWindow(): Promise<void> {

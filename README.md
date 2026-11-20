@@ -59,7 +59,7 @@ const outcome = await agent.run({ messages: [{ role: 'user', content: 'Hello' }]
 new Claude(model: string, options?: ClaudeOptions)
 ```
 
-Implements `LLM` and `ObserverAware`. `ClaudeOptions` accepts `apiKey` and the
+Implements `LLM` and `ObserverAware`. `ClaudeOptions` accepts `apiKey`, `maxRetries` (see [Retries](#retries)) and the
 generation parameters `temperature`, `maxTokens` (default `16384`; thinking tokens count
 toward it), `topP`, `thinking` and `effort` (below), `captureIO` (below),
 `autoCache` and `cacheTtl` (see [Prompt caching](#prompt-caching)).
@@ -206,6 +206,20 @@ await ctx.llm.invoke(state.messages, { signal: ctx.signal })
 - Aborting frees the caller and closes the connection. It does not guarantee that Anthropic stops billing for the request.
 
 The full rules are in the [`types` README](https://github.com/noetaris-lab/harness-types#cancelling-a-call).
+
+### Retries
+
+The Anthropic SDK retries a failed request by itself. It retries connection errors, 408, 409, 429 and 5xx, twice by default. One `invoke` then emits one `"llm.request"` / `"llm.response"` pair, but the provider may get up to three requests.
+
+Set `maxRetries` to change this. The adapter passes it to the SDK client:
+
+```ts
+const llm = new Claude('claude-sonnet-4-6', { maxRetries: 0 }) // one request per invoke
+```
+
+- `maxRetries: 0` turns the SDK's retries off. Use it when your code owns the retry policy, or when a `signal` deadline should not be spent on retries.
+- No `maxRetries`: the SDK default applies (2 retries).
+- The adapter has no retry of its own.
 
 ### `MockClaude`
 
