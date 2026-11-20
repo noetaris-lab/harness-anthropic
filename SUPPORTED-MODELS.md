@@ -28,9 +28,6 @@ script (`scripts/model-spike.mjs` at the workspace root: `node scripts/model-spi
 
 ## Models
 
-Applies to every model: thinking blocks are not sent back in the tool loop, so the model loses its
-earlier reasoning (A2). Not an error.
-
 | Model ID | Status | Notes |
 |----------|--------|-------|
 | `claude-fable-5-2`, `claude-fable-5-1`, `claude-fable-5` | ✅ | Text, tools, `cachePoint` work. Thinking is always on: `thinking: adaptive` and `effort` work; `enabled` and `disabled` give 400. Rejects `temperature` and `topP` |
@@ -45,9 +42,7 @@ earlier reasoning (A2). Not an error.
 
 ## Known gaps
 
-| ID | Gap | Models hit | Tracked in |
-|----|-----|------------|------------|
-| A2 | Thinking blocks are dropped and not sent back in the tool loop. No error, but the model loses its reasoning: on `claude-opus-4-7` the second call's input was 908 tokens instead of 1079 | all models with thinking on | harness-anthropic#4 |
+None.
 
 ## Sources
 

@@ -73,6 +73,13 @@ toward it), `topP`, `thinking` and `effort` (below), `captureIO` (below),
 | `{ type: 'disabled' }` | Claude 4.5 to Opus 4.8, Opus 5, Sonnet 5, Haiku 5.5 |
 | `{ type: 'between_tools' }` | Sonnet 5.5 only (no up-front thinking) |
 
+In the tool loop, the model's thinking is kept and sent back, so it does not lose its reasoning:
+
+- The `thinking` and `redacted_thinking` blocks that come before a tool call are stored on that call as `providerState.anthropic`. They are plain JSON, so they survive a session store.
+- Keep each tool call as it is (with this field) when you put it in the conversation. Copying `response.toolCalls` does that.
+- On the next call, the blocks are sent back before their tool call, and the first call's blocks before the text. Badly shaped blocks and other providers' keys are skipped.
+- Thinking after the last tool call, or in a reply with no tool calls, is not kept. Its text is still in `reasoning`.
+
 `effort` is sent as `output_config.effort` (`'low'`, `'medium'`, `'high'`, `'xhigh'` or `'max'`).
 Opus 4.7 and later and every Claude 5 model refuse `temperature` and `topP` with a 400 error.
 

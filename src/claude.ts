@@ -7,6 +7,9 @@ import { eventTokens } from './usage.js'
 
 const PROVIDER_NAME = 'anthropic'
 
+/** The key this adapter reads and writes in `ToolCall.providerState`. */
+const PROVIDER_STATE_KEY = 'anthropic'
+
 // Above about 21,333 the SDK refuses a non-streaming request, so this stays below that.
 const DEFAULT_MAX_TOKENS = 16384
 
@@ -112,6 +115,12 @@ type AnthropicContentBlock =
   | ({ type: 'image'; source: { type: 'base64'; media_type: SupportedImageType; data: string } } & CacheControl)
   | { type: 'tool_use'; id: string; name: string; input: unknown }
   | { type: 'tool_result'; tool_use_id: string; content: string }
+  | ThinkingBlock
+
+/** A thinking block as the API returned it, kept on a tool call to send back unchanged. */
+type ThinkingBlock =
+  | { type: 'thinking'; thinking: string; signature: string }
+  | { type: 'redacted_thinking'; data: string }
 
 type AnthropicMessage = {
   role: 'user' | 'assistant'
@@ -195,6 +204,31 @@ function insertToolResult(blocks: AnthropicContentBlock[], toolResult: Anthropic
   }
 }
 
+// A fresh copy with only the fields the API needs back, or undefined when the shape is wrong.
+// Stored state may be old or edited, so nothing is trusted.
+function toThinkingBlock(value: unknown): ThinkingBlock | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  // as: any non-null object can be read by key; every field is checked before use
+  const b = value as Record<string, unknown>
+  if (b['type'] === 'thinking' && typeof b['thinking'] === 'string' && typeof b['signature'] === 'string') {
+    return { type: 'thinking', thinking: b['thinking'], signature: b['signature'] }
+  }
+  if (b['type'] === 'redacted_thinking' && typeof b['data'] === 'string') {
+    return { type: 'redacted_thinking', data: b['data'] }
+  }
+  return undefined
+}
+
+// The thinking blocks stored on a tool call under the 'anthropic' key; other keys are ignored.
+function storedThinking(tc: ToolCall): ThinkingBlock[] {
+  const state: unknown = tc.providerState?.[PROVIDER_STATE_KEY]
+  if (typeof state !== 'object' || state === null) return []
+  // as: a non-null object may or may not have blocks; the value is checked right below
+  const blocks = (state as { blocks?: unknown }).blocks
+  if (!Array.isArray(blocks)) return []
+  return blocks.map(toThinkingBlock).filter((b): b is ThinkingBlock => b !== undefined)
+}
+
 function translateMessages(messages: Message[], mark: Marker): AnthropicMessage[] {
   const result: AnthropicMessage[] = []
 
@@ -203,13 +237,16 @@ function translateMessages(messages: Message[], mark: Marker): AnthropicMessage[
       result.push({ role: 'user', content: translateUserContent(msg.content, mark) })
     } else if (msg.role === 'assistant') {
       if (msg.toolCalls && msg.toolCalls.length > 0) {
+        // Thinking must come first: blocks placed after the text are ignored by the API. So the
+        // first call's blocks go before the text, and each later call's blocks right before it.
         const blocks: AnthropicContentBlock[] = []
-        if (msg.content) {
-          blocks.push({ type: 'text', text: msg.content })
-        }
-        for (const tc of msg.toolCalls) {
+        msg.toolCalls.forEach((tc, i) => {
+          blocks.push(...storedThinking(tc))
+          if (i === 0 && msg.content) {
+            blocks.push({ type: 'text', text: msg.content })
+          }
           blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.input })
-        }
+        })
         result.push({ role: 'assistant', content: blocks })
       } else {
         result.push({ role: 'assistant', content: msg.content ?? '' })
@@ -262,16 +299,28 @@ function normalizeResponse(response: Anthropic.Message): Omit<LLMResponse, 'usag
   let text = ''
   let reasoning = ''
   const toolCalls: ToolCall[] = []
+  // thinking blocks since the last tool_use; they go on the next one
+  let pending: ThinkingBlock[] = []
 
   for (const block of response.content) {
     if (block.type === 'text') {
       text += block.text
     } else if (block.type === 'thinking') {
       reasoning += block.thinking
+      pending.push({ type: 'thinking', thinking: block.thinking, signature: block.signature })
+    } else if (block.type === 'redacted_thinking') {
+      pending.push({ type: 'redacted_thinking', data: block.data })
     } else if (block.type === 'tool_use') {
-      toolCalls.push({ id: block.id, name: block.name, input: block.input })
+      toolCalls.push({
+        id: block.id,
+        name: block.name,
+        input: block.input,
+        ...(pending.length > 0 ? { providerState: { [PROVIDER_STATE_KEY]: { blocks: pending } } } : {}),
+      })
+      pending = []
     }
   }
+  // Blocks after the last tool_use, or in a reply with no tool calls, are not kept.
 
   return {
     text,
@@ -289,6 +338,10 @@ function normalizeResponse(response: Anthropic.Message): Omit<LLMResponse, 'usag
  * Implements {@link ObserverAware} — when invoked with a `telemetry` context the adapter
  * emits `'llm.request'`, then `'llm.response'` or, when the call throws, `'llm.error'`
  * (each carrying a per-call `callId`) to that context's observer, attributed to its step.
+ *
+ * In the tool loop, the `thinking` and `redacted_thinking` blocks that come before a tool call
+ * are kept on that call as `providerState.anthropic`, as plain JSON. The next `invoke` sends
+ * them back before that call, so the model keeps its reasoning.
  *
  * @example
  * ```ts
