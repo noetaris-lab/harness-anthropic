@@ -18,7 +18,7 @@ Peer dependencies:
 pnpm add @noetaris/harness @noetaris/harness-types
 ```
 
-Requires Node.js ≥ 22, `@noetaris/harness` 0.7.0 or later (the provider request runs inside `TelemetryContext.within`), and `@noetaris/harness-types` 0.9.0 or later.
+Requires Node.js ≥ 22, `@noetaris/harness` 0.7.0 or later (the provider request runs inside `TelemetryContext.within`), and `@noetaris/harness-types` 0.12.0 or later.
 
 ## Usage
 
