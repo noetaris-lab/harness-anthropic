@@ -2,8 +2,8 @@
 
 Which Claude models work with `@noetaris/harness-anthropic`, and what is missing.
 
-- Last checked: 2026-11-19
-- Version: `@noetaris/harness-anthropic` 0.9.0
+- Last checked: 2026-11-20
+- Version: `@noetaris/harness-anthropic` 0.12.0
 - Model list: `GET /v1/models` on the test account, plus Anthropic's models overview page
 
 The adapter uses the Messages API. Context windows come from the Models API at run time.
