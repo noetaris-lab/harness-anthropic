@@ -396,7 +396,7 @@ describe('Claude', () => {
 
     describe('default behavior with no generation params', () => {
 
-      it('sends max_tokens: 4096 and omits optional params when no generation options are given', async () => {
+      it('sends max_tokens: 16384 and omits optional params when no generation options are given', async () => {
         // arrange
         mockCreate.mockResolvedValue({
           id: 'msg_test',
@@ -415,7 +415,7 @@ describe('Claude', () => {
         // assert
         expect(mockCreate).toHaveBeenCalledOnce()
         const callArg = mockCreate.mock.calls[0]?.[0]
-        expect(callArg).toMatchObject({ max_tokens: 4096 })
+        expect(callArg).toMatchObject({ max_tokens: 16384 })
         expect(callArg).not.toHaveProperty('temperature')
         expect(callArg).not.toHaveProperty('top_p')
         expect(callArg).not.toHaveProperty('thinking')
@@ -437,7 +437,7 @@ describe('Claude', () => {
         expect(callArg).toMatchObject({ max_tokens: 8192 })
       })
 
-      it('sends temperature: 0.7 and preserves default max_tokens: 4096 when temperature is set', async () => {
+      it('sends temperature: 0.7 and preserves default max_tokens: 16384 when temperature is set', async () => {
         // arrange
         const claude = new Claude('claude-3-5-haiku-20241022', { temperature: 0.7 })
 
@@ -446,7 +446,7 @@ describe('Claude', () => {
 
         // assert
         const callArg = mockCreate.mock.calls[0]?.[0]
-        expect(callArg).toMatchObject({ temperature: 0.7, max_tokens: 4096 })
+        expect(callArg).toMatchObject({ temperature: 0.7, max_tokens: 16384 })
       })
 
       it('sends top_p: 0.9 when topP: 0.9 is set', async () => {
@@ -511,10 +511,10 @@ describe('Claude', () => {
         // assert
         const callArg = mockCreate.mock.calls[0]?.[0]
         expect(callArg).not.toHaveProperty('temperature')
-        expect(callArg).toMatchObject({ max_tokens: 4096 })
+        expect(callArg).toMatchObject({ max_tokens: 16384 })
       })
 
-      it('sends max_tokens: 4096 when maxTokens is omitted', async () => {
+      it('sends max_tokens: 16384 when maxTokens is omitted', async () => {
         // arrange
         const claude = new Claude('claude-3-5-haiku-20241022', {})
 
@@ -523,7 +523,7 @@ describe('Claude', () => {
 
         // assert
         const callArg = mockCreate.mock.calls[0]?.[0]
-        expect(callArg).toMatchObject({ max_tokens: 4096 })
+        expect(callArg).toMatchObject({ max_tokens: 16384 })
       })
 
       it('omits top_p from body when topP is omitted', async () => {

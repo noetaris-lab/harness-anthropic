@@ -60,8 +60,8 @@ new Claude(model: string, options?: ClaudeOptions)
 ```
 
 Implements `LLM` and `ObserverAware`. `ClaudeOptions` accepts `apiKey` and the
-generation parameters `temperature`, `maxTokens` (default `4096`), `topP`, and
-`thinking` (extended-thinking budget for supported models), `captureIO` (below),
+generation parameters `temperature`, `maxTokens` (default `16384`; thinking tokens count
+toward it), `topP`, and `thinking` (extended-thinking budget for supported models), `captureIO` (below),
 `autoCache` and `cacheTtl` (see [Prompt caching](#prompt-caching)).
 
 - **`invoke(messages, options?)`** — `options` is `{ tools?, signal?, system? }` ([`InvokeOptions`](https://github.com/noetaris-lab/harness-types#types)). Translates harness `Message[]` and `Tool[]` to Anthropic SDK format, calls `client.messages.create()`, and maps the response back to an `LLMResponse` (including a required `usage: { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWriteTokensByTtl?, contextWindowSize? }` field; `inputTokens` is the total, see [Prompt caching](#prompt-caching)).

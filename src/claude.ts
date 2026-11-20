@@ -7,6 +7,9 @@ import { eventTokens } from './usage.js'
 
 const PROVIDER_NAME = 'anthropic'
 
+// Above about 21,333 the SDK refuses a non-streaming request, so this stays below that.
+const DEFAULT_MAX_TOKENS = 16384
+
 /** Options for {@link Claude}. */
 export interface ClaudeOptions {
   /** Anthropic API key. Defaults to the `ANTHROPIC_API_KEY` environment variable. */
@@ -17,8 +20,8 @@ export interface ClaudeOptions {
    */
   temperature?: number
   /**
-   * Maximum number of tokens to generate.
-   * Defaults to `4096` when absent.
+   * Maximum number of tokens to generate. Thinking tokens count toward it.
+   * Defaults to `16384` when absent.
    */
   maxTokens?: number
   /**
@@ -354,7 +357,7 @@ export class Claude implements LLM, ObserverAware {
         model: this.model,
         messages: translatedMessages,
         ...(translatedSystem !== undefined ? { system: translatedSystem } : {}),
-        max_tokens: this.options?.maxTokens ?? 4096,
+        max_tokens: this.options?.maxTokens ?? DEFAULT_MAX_TOKENS,
         ...(this.options?.temperature !== undefined ? { temperature: this.options.temperature } : {}),
         ...(this.options?.topP !== undefined ? { top_p: this.options.topP } : {}),
         ...(this.options?.thinking !== undefined ? { thinking: { type: this.options.thinking.type, budget_tokens: this.options.thinking.budgetTokens } } : {}),
