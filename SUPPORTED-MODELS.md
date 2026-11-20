@@ -48,7 +48,6 @@ earlier reasoning (A2). Not an error.
 | ID | Gap | Models hit | Tracked in |
 |----|-----|------------|------------|
 | A2 | Thinking blocks are dropped and not sent back in the tool loop. No error, but the model loses its reasoning: on `claude-opus-4-7` the second call's input was 908 tokens instead of 1079 | all models with thinking on | harness-anthropic#4 |
-| A5 | Unknown provider stop reasons (refusal, safety, content filter, malformed call) are reported as `'end'` | all | harness-types#13 |
 | A6 | No reasoning token count or reasoning text on `LLMResponse` | all | harness-types#14 |
 
 ## Sources

@@ -248,10 +248,12 @@ function translateTools(tools: Tool[]): AnthropicTool[] {
   }))
 }
 
-function mapStopReason(stopReason: string): LLMResponse['stopReason'] {
-  if (stopReason === 'end_turn') return 'end'
+// pause_turn maps to 'end': it only follows server tools, which this adapter never sends.
+// The raw value stays on providerStopReason.
+function mapStopReason(stopReason: string | null): LLMResponse['stopReason'] {
   if (stopReason === 'tool_use') return 'tool_use'
-  if (stopReason === 'max_tokens') return 'max_tokens'
+  if (stopReason === 'max_tokens' || stopReason === 'model_context_window_exceeded') return 'max_tokens'
+  if (stopReason === 'refusal') return 'refusal'
   return 'end'
 }
 
@@ -270,7 +272,8 @@ function normalizeResponse(response: Anthropic.Message): Omit<LLMResponse, 'usag
   return {
     text,
     toolCalls,
-    stopReason: mapStopReason(response.stop_reason ?? ''),
+    stopReason: mapStopReason(response.stop_reason),
+    ...(response.stop_reason != null ? { providerStopReason: response.stop_reason } : {}),
   }
 }
 

@@ -193,6 +193,43 @@ describe('Claude', () => {
       expect(result.stopReason).toBe('end')
     })
 
+    it.each([
+      ['end_turn', 'end'],
+      ['tool_use', 'tool_use'],
+      ['max_tokens', 'max_tokens'],
+      ['stop_sequence', 'end'],
+      ['pause_turn', 'end'],
+      ['refusal', 'refusal'],
+      ['model_context_window_exceeded', 'max_tokens'],
+      ['some_future_reason', 'end'],
+    ])('maps stop_reason "%s" to stopReason "%s" and keeps the raw value', async (raw, expected) => {
+      mockCreate.mockResolvedValue({
+        content: [],
+        stop_reason: raw,
+        usage: { input_tokens: 5, output_tokens: 0 },
+      })
+      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
+
+      const result = await claude.invoke([{ role: 'user', content: 'hi' }])
+
+      expect(result.stopReason).toBe(expected)
+      expect(result.providerStopReason).toBe(raw)
+    })
+
+    it('omits providerStopReason when the response has no stop_reason', async () => {
+      mockCreate.mockResolvedValue({
+        content: [{ type: 'text', text: 'ok' }],
+        stop_reason: null,
+        usage: { input_tokens: 5, output_tokens: 1 },
+      })
+      const claude = new Claude('claude-sonnet-4-6', { apiKey: 'test-key' })
+
+      const result = await claude.invoke([{ role: 'user', content: 'hi' }])
+
+      expect(result.stopReason).toBe('end')
+      expect(result).not.toHaveProperty('providerStopReason')
+    })
+
   })
 
   // Group 3 (Observer Integration) moved to telemetry.test.ts — the old bindObserver/
