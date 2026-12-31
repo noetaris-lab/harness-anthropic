@@ -1,6 +1,7 @@
 {
   "name": "@noetaris/harness-anthropic",
   "version": "0.13.0",
+  "license": "MIT",
   "description": "Anthropic Claude adapter for @noetaris/harness",
   "type": "module",
   "repository": {
